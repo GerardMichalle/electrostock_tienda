@@ -7,20 +7,34 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ---------------------------------------------------------------------------
+// Nombres en la BASE DE DATOS (SQL) en español y snake_case, vía @map/@@map.
+// Los nombres de modelos y campos de este archivo (los que usa el código y la
+// API) se mantienen en inglés a propósito: así el backend y el frontend no
+// cambian. Solo cambia cómo se llaman las tablas/columnas/enums al abrir la
+// base de datos con SQL (pgAdmin, Neon, psql, etc.).
+// ---------------------------------------------------------------------------
+
 enum Role {
-  ADMIN
-  STAFF
+  ADMIN @map("ADMINISTRADOR")
+  STAFF @map("PERSONAL")
+
+  @@map("rol")
 }
 
 enum StockStatus {
   EN_STOCK
   AGOTADO
   BAJO_PEDIDO
+
+  @@map("estado_stock")
 }
 
 enum PaymentMethod {
   YAPE
   PLIN
+
+  @@map("metodo_pago")
 }
 
 enum OrderStatus {
@@ -29,135 +43,137 @@ enum OrderStatus {
   RECHAZADO
   ENVIADO
   ENTREGADO
+
+  @@map("estado_pedido")
 }
 
 /// Ajustes editables de la tienda (una sola fila, id = "main").
 /// Hoy: datos de pago que el cliente cambia desde el panel sin tocar código.
 model StoreSettings {
   id           String   @id @default("main")
-  businessName String? // nombre del titular que se muestra al pagar (empresa)
-  yapeNumber   String?
-  yapeQrUrl    String?
-  plinNumber   String?
-  plinQrUrl    String?
-  updatedAt    DateTime @updatedAt
+  businessName String?  @map("nombre_negocio") // nombre del titular que se muestra al pagar (empresa)
+  yapeNumber   String?  @map("numero_yape")
+  yapeQrUrl    String?  @map("url_qr_yape")
+  plinNumber   String?  @map("numero_plin")
+  plinQrUrl    String?  @map("url_qr_plin")
+  updatedAt    DateTime @updatedAt @map("actualizado_en")
 
-  @@map("store_settings")
+  @@map("configuracion_tienda")
 }
 
 model User {
   id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  name         String
-  role         Role     @default(ADMIN)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  email        String   @unique @map("correo")
+  passwordHash String   @map("contrasena_hash")
+  name         String   @map("nombre")
+  role         Role     @default(ADMIN) @map("rol")
+  createdAt    DateTime @default(now()) @map("creado_en")
+  updatedAt    DateTime @updatedAt @map("actualizado_en")
 
-  @@map("users")
+  @@map("usuarios")
 }
 
 model Category {
   id            String         @id @default(cuid())
   slug          String         @unique
-  name          String
-  description   String?
-  order         Int            @default(0)
+  name          String         @map("nombre")
+  description   String?        @map("descripcion")
+  order         Int            @default(0) @map("orden")
   subcategories Subcategory[]
   products      Product[]
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  createdAt     DateTime       @default(now()) @map("creado_en")
+  updatedAt     DateTime       @updatedAt @map("actualizado_en")
 
-  @@map("categories")
+  @@map("categorias")
 }
 
 model Subcategory {
   id         String    @id @default(cuid())
   slug       String
-  name       String
-  order      Int       @default(0)
+  name       String    @map("nombre")
+  order      Int       @default(0) @map("orden")
   category   Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  categoryId String
+  categoryId String    @map("categoria_id")
   products   Product[]
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  createdAt  DateTime  @default(now()) @map("creado_en")
+  updatedAt  DateTime  @updatedAt @map("actualizado_en")
 
   @@unique([categoryId, slug])
-  @@map("subcategories")
+  @@map("subcategorias")
 }
 
 model Product {
   id             String        @id @default(cuid())
   slug           String        @unique
   sku            String        @unique
-  name           String
-  price          Decimal       @db.Decimal(10, 2)
+  name           String        @map("nombre")
+  price          Decimal       @map("precio") @db.Decimal(10, 2)
   // Precio anterior (tachado). Si está y es mayor que `price`, el producto
   // se muestra "en oferta" y entra en la sección Ofertas de la home.
-  compareAtPrice Decimal?      @db.Decimal(10, 2)
-  stock          StockStatus   @default(EN_STOCK)
-  spec           String?
-  description    String?
+  compareAtPrice Decimal?      @map("precio_anterior") @db.Decimal(10, 2)
+  stock          StockStatus   @default(EN_STOCK) @map("estado_stock")
+  spec           String?       @map("especificacion")
+  description    String?       @map("descripcion")
   // Ficha ampliada opcional (INFO / VENTAJAS / BENEFICIOS / APLICACIONES /
   // ESPECIFICACIONES TÉCNICAS). Forma validada en products.controller.ts.
   // Si es null, la página del producto usa el diseño simple.
-  details        Json?
-  videoUrl       String?
+  details        Json?         @map("detalles")
+  videoUrl       String?       @map("url_video")
   category       Category      @relation(fields: [categoryId], references: [id])
-  categoryId     String
+  categoryId     String        @map("categoria_id")
   subcategory    Subcategory   @relation(fields: [subcategoryId], references: [id])
-  subcategoryId  String
+  subcategoryId  String        @map("subcategoria_id")
   images         ProductImage[]
   orderItems     OrderItem[]
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  createdAt      DateTime      @default(now()) @map("creado_en")
+  updatedAt      DateTime      @updatedAt @map("actualizado_en")
 
   @@index([categoryId])
   @@index([subcategoryId])
-  @@map("products")
+  @@map("productos")
 }
 
 model ProductImage {
   id        String   @id @default(cuid())
   url       String
-  order     Int      @default(0)
+  order     Int      @default(0) @map("orden")
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  productId String
-  createdAt DateTime @default(now())
+  productId String   @map("producto_id")
+  createdAt DateTime @default(now()) @map("creado_en")
 
-  @@map("product_images")
+  @@map("imagenes_producto")
 }
 
 model Order {
   id            String        @id @default(cuid())
-  orderNumber   String        @unique
-  customerName  String
-  customerPhone String
-  address       String
-  district      String?
-  paymentMethod PaymentMethod
-  receiptUrl    String
-  status        OrderStatus   @default(PENDIENTE_VERIFICACION)
+  orderNumber   String        @unique @map("numero_pedido")
+  customerName  String        @map("nombre_cliente")
+  customerPhone String        @map("telefono_cliente")
+  address       String        @map("direccion")
+  district      String?       @map("distrito")
+  paymentMethod PaymentMethod @map("metodo_pago")
+  receiptUrl    String        @map("url_comprobante")
+  status        OrderStatus   @default(PENDIENTE_VERIFICACION) @map("estado")
   total         Decimal       @db.Decimal(10, 2)
   items         OrderItem[]
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  createdAt     DateTime      @default(now()) @map("creado_en")
+  updatedAt     DateTime      @updatedAt @map("actualizado_en")
 
-  @@map("orders")
+  @@map("pedidos")
 }
 
 model OrderItem {
   id        String  @id @default(cuid())
   order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  orderId   String
+  orderId   String  @map("pedido_id")
   // Relación opcional: si el producto se elimina del catálogo, este ítem
   // conserva su copia de nombre/precio/cantidad y `productId` queda en null
   // (onDelete: SetNull). Así el historial de pedidos nunca se rompe.
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
-  productId String?
-  name      String
-  price     Decimal @db.Decimal(10, 2)
-  qty       Int
+  productId String?  @map("producto_id")
+  name      String   @map("nombre")
+  price     Decimal  @map("precio") @db.Decimal(10, 2)
+  qty       Int      @map("cantidad")
 
-  @@map("order_items")
+  @@map("detalle_pedido")
 }

@@ -51,8 +51,14 @@ npx prisma generate
 npx prisma migrate dev --name init
 ```
 
-Esto crea todas las tablas (`categories`, `subcategories`, `products`,
-`product_images`, `users`, `orders`, `order_items`) en tu base de datos.
+Esto crea todas las tablas (`categorias`, `subcategorias`, `productos`,
+`imagenes_producto`, `usuarios`, `pedidos`, `detalle_pedido`,
+`configuracion_tienda`) en tu base de datos.
+
+> Las tablas y columnas están en español (snake_case) al abrir la base con SQL.
+> El código sigue usando los nombres en inglés de los modelos de Prisma
+> (`Product`, `Order`…): `prisma/schema.prisma` los conecta con `@map`/`@@map`.
+> Las equivalencias están en el encabezado de `amytronics-db.sql`.
 
 ## 5. Cargar datos iniciales (seed)
 
