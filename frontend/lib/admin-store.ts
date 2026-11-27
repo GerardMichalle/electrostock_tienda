@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
-import { apiFetch, ApiError, API_URL } from "@/lib/api";
+import { apiFetch, ApiError, API_URL, setSessionExpiredHandler } from "@/lib/api";
 import {
   adaptCategory,
   adaptProduct,
@@ -29,7 +29,7 @@ function errMsg(e: unknown, fallback: string) {
   return e instanceof ApiError ? e.message : fallback;
 }
 
-function readToken(): string | null {
+export function readToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(TOKEN_KEY);
 }
@@ -286,16 +286,26 @@ const PROD_SERVER: ProdState = { list: [], loaded: false, error: null };
 const prodListeners = new Set<() => void>();
 let prodLoading: Promise<void> | null = null;
 
+/** La API entrega máximo 100 por página: se piden todas las páginas. */
+async function fetchAllProducts(): Promise<ApiProduct[]> {
+  const byId = new Map<string, ApiProduct>();
+  for (let page = 1; page <= 200; page++) {
+    const { items, total } = await apiFetch<{ items: ApiProduct[]; total: number }>(
+      `/api/products?page=${page}&pageSize=100`,
+    );
+    items.forEach((p) => byId.set(p.id, p));
+    if (items.length < 100 || byId.size >= total) break;
+  }
+  return [...byId.values()];
+}
+
 async function loadProducts(force = false): Promise<void> {
   if (prodLoading) return prodLoading;
   if (prodState.loaded && !force) return;
   prodLoading = (async () => {
     try {
-      const raw = await apiFetch<{ items: ApiProduct[] }>(
-        "/api/products?pageSize=200",
-      );
       prodState = {
-        list: raw.items.map(adaptProduct),
+        list: (await fetchAllProducts()).map(adaptProduct),
         loaded: true,
         error: null,
       };
@@ -407,6 +417,24 @@ export function useAdminProducts() {
     [],
   );
 
+  const reorderImages = useCallback(
+    async (productId: string, imageIds: string[]): Promise<Result> => {
+      try {
+        await apiFetch(`/api/products/${productId}/images/order`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageIds }),
+          token: readToken(),
+        });
+        await loadProducts(true);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: errMsg(e, "No se pudo cambiar la foto principal.") };
+      }
+    },
+    [],
+  );
+
   return {
     products: state.list,
     ready: state.loaded,
@@ -416,6 +444,7 @@ export function useAdminProducts() {
     updateProduct,
     deleteProduct,
     deleteProductImage,
+    reorderImages,
   };
 }
 
@@ -433,6 +462,8 @@ export type OrderStatus =
 export type AdminOrderItem = {
   id: string;
   name: string;
+  /** null en pedidos anteriores a esta versión */
+  sku: string | null;
   price: string;
   qty: number;
 };
@@ -450,6 +481,9 @@ export type AdminOrder = {
   total: string;
   items: AdminOrderItem[];
   createdAt: string;
+  /** cuándo salió el aviso por correo, o por qué falló */
+  notifiedAt: string | null;
+  notifyError: string | null;
 };
 
 type OrdState = { list: AdminOrder[]; loaded: boolean; error: string | null };
@@ -508,6 +542,7 @@ async function downloadOrderReceiptPdf(
     const res = await fetch(`${API_URL}/api/orders/${id}/receipt-pdf`, {
       headers: { Authorization: `Bearer ${readToken() ?? ""}` },
     });
+    if (res.status === 401) clearSession();
     if (!res.ok) {
       let msg = `Error ${res.status}`;
       try {
@@ -532,6 +567,9 @@ async function downloadOrderReceiptPdf(
     return { ok: false, error: "No se pudo descargar la boleta." };
   }
 }
+
+/** Vuelve a pedir los pedidos (el panel lo usa para ver los que van llegando). */
+export const reloadOrders = () => loadOrders(true);
 
 /** Lista de pedidos + cambio de estado (panel admin). */
 export function useAdminOrders() {
@@ -568,11 +606,23 @@ export function useAdminOrders() {
     }
   }, []);
 
+  const resendNotification = useCallback(async (id: string): Promise<Result> => {
+    try {
+      await apiFetch(`/api/orders/${id}/notify`, { method: "POST", token: readToken() });
+      await loadOrders(true);
+      return { ok: true };
+    } catch (e) {
+      await loadOrders(true);
+      return { ok: false, error: errMsg(e, "No se pudo enviar el correo.") };
+    }
+  }, []);
+
   return {
     orders: state.list,
     ready: state.loaded,
     error: state.error,
-    reload: () => loadOrders(true),
+    reload: reloadOrders,
+    resendNotification,
     setStatus,
     deleteOrder,
     // función estable a nivel de módulo, no necesita useCallback
@@ -622,7 +672,7 @@ async function loadSettings(force = false): Promise<void> {
 
 function subscribeSettings(cb: () => void) {
   setListeners.add(cb);
-  if (!setState_.loaded) void loadSettings();
+  if (!setState_.loaded || setState_.error) void loadSettings(true);
   return () => {
     setListeners.delete(cb);
   };
@@ -635,6 +685,9 @@ function useSetState(): SetState {
     () => SET_SERVER,
   );
 }
+
+/** Pide de nuevo los datos de pago (el checkout no debe usar datos viejos). */
+export const reloadStoreSettings = () => loadSettings(true);
 
 /** Datos de pago para el checkout (lectura pública). */
 export function useStoreSettings() {
@@ -673,7 +726,13 @@ export function useAdminSettings() {
 // Auth admin (JWT real)
 // ===========================================================================
 
-export type AdminUser = { id: string; email: string; name: string; role: string };
+export type AdminRole = "ADMIN" | "STAFF";
+export type AdminUser = { id: string; email: string; name: string; role: AdminRole };
+
+export const ROLE_LABEL: Record<AdminRole, string> = {
+  ADMIN: "Administrador",
+  STAFF: "Personal",
+};
 
 type AuthState = { token: string | null; user: AdminUser | null; checked: boolean };
 
@@ -693,8 +752,12 @@ function emitAuth() {
 function clearSession() {
   if (typeof window !== "undefined") window.localStorage.removeItem(TOKEN_KEY);
   authState = { token: null, user: null, checked: true };
+  // No dejar los pedidos en memoria para la siguiente cuenta
+  ordState = ORD_SERVER;
   emitAuth();
 }
+
+setSessionExpiredHandler(clearSession);
 
 function subscribeAuth(cb: () => void) {
   authListeners.add(cb);
@@ -765,15 +828,44 @@ export function useAdminAuth() {
       newPassword: string,
     ): Promise<Result> => {
       try {
-        await apiFetch("/api/auth/password", {
+        // Las demás sesiones se cierran; esta recibe un token nuevo.
+        const { token } = await apiFetch<{ token?: string }>("/api/auth/password", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ currentPassword, newPassword }),
           token: readToken(),
         });
+        if (token) {
+          window.localStorage.setItem(TOKEN_KEY, token);
+          authState = { ...authState, token };
+          emitAuth();
+        }
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errMsg(e, "No se pudo cambiar la contraseña.") };
+      }
+    },
+    [],
+  );
+
+  const updateProfile = useCallback(
+    async (data: {
+      name: string;
+      email: string;
+      currentPassword?: string;
+    }): Promise<Result> => {
+      try {
+        const user = await apiFetch<AdminUser>("/api/auth/me", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+          token: readToken(),
+        });
+        authState = { ...authState, user };
+        emitAuth();
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: errMsg(e, "No se pudieron guardar tus datos.") };
       }
     },
     [],
@@ -786,5 +878,6 @@ export function useAdminAuth() {
     login,
     logout,
     changePassword,
+    updateProfile,
   };
 }

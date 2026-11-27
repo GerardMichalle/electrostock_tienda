@@ -1,15 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Image, { type StaticImageData } from "next/image";
 import Link from "next/link";
-import { Lock } from "lucide-react";
+import { FileDown, Lock } from "lucide-react";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import CountryPhoneInput from "@/components/CountryPhoneInput";
-import { useCart } from "@/lib/cart-context";
-import { useStoreSettings } from "@/lib/admin-store";
-import { apiFetch, ApiError, assetUrl } from "@/lib/api";
+import { useCart, useCatalogSync } from "@/lib/cart-context";
+import { reloadStoreSettings, useStoreSettings } from "@/lib/admin-store";
+import { apiFetch, ApiError, assetUrl, API_URL } from "@/lib/api";
 import {
   DEFAULT_COUNTRY,
   type Country,
@@ -18,21 +18,23 @@ import {
 } from "@/lib/countries";
 import yapeBadge from "@/src/img/yape-badge.png";
 import plinBadge from "@/src/img/plin-badge.png";
-import yapeQr from "@/src/img/yape-qr.png";
 
 type PaymentMethod = "yape" | "plin";
 
-const FALLBACK_PHONE = "934 665 410";
-const FALLBACK_HOLDER = "AMYTRONICS";
-
 export default function CheckoutPage() {
   const { items, ready, totalPrice, clearCart } = useCart();
-  const { settings } = useStoreSettings();
+  const { notices, resync } = useCatalogSync();
+  const { settings, ready: settingsReady } = useStoreSettings();
   const [method, setMethod] = useState<PaymentMethod>("yape");
+  const [pdfPath, setPdfPath] = useState("");
 
-  // Método de pago: número, titular y QR salen de los ajustes que el cliente
-  // edita en el panel (/admin/configuracion). Si no hay QR propio, se usa el
-  // por defecto que viene con el proyecto.
+  useEffect(() => {
+    void reloadStoreSettings();
+  }, []);
+
+  // Número, titular y QR salen SOLO de lo que el cliente guarda en el panel
+  // (/admin/configuracion). No hay valores de respaldo: mostrar un número o QR
+  // fijo podría mandar el dinero a otra cuenta.
   const PAYMENT_METHODS: {
     id: PaymentMethod;
     label: string;
@@ -42,27 +44,29 @@ export default function CheckoutPage() {
     phone: string;
     holder: string;
   }[] = useMemo(() => {
-    const holder = settings.businessName || FALLBACK_HOLDER;
-    return [
+    const holder = settings.businessName ?? "";
+    const all = [
       {
-        id: "yape",
+        id: "yape" as const,
         label: "Yape",
         verb: "Yapea",
         logo: yapeBadge,
-        qr: settings.yapeQrUrl ? assetUrl(settings.yapeQrUrl) : yapeQr.src,
-        phone: settings.yapeNumber || FALLBACK_PHONE,
+        qr: settings.yapeQrUrl ? assetUrl(settings.yapeQrUrl) : undefined,
+        phone: settings.yapeNumber ?? "",
         holder,
       },
       {
-        id: "plin",
+        id: "plin" as const,
         label: "Plin",
         verb: "Plinea",
         logo: plinBadge,
         qr: settings.plinQrUrl ? assetUrl(settings.plinQrUrl) : undefined,
-        phone: settings.plinNumber || FALLBACK_PHONE,
+        phone: settings.plinNumber ?? "",
         holder,
       },
     ];
+    // Solo se ofrece un método si tiene número o QR configurado
+    return all.filter((m) => m.phone || m.qr);
   }, [settings]);
   const [name, setName] = useState("");
   const [phoneCountry, setPhoneCountry] = useState<Country>(DEFAULT_COUNTRY);
@@ -80,8 +84,10 @@ export default function CheckoutPage() {
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [orderNumber, setOrderNumber] = useState("");
 
+  // `undefined` mientras cargan los datos de pago o si no hay ninguno
   const activeMethod =
     PAYMENT_METHODS.find((pm) => pm.id === method) ?? PAYMENT_METHODS[0];
+  const soldOutItem = items.find((i) => i.soldOut);
 
   function handleReceiptUpload(file: File | null) {
     if (!file) return;
@@ -105,6 +111,14 @@ export default function CheckoutPage() {
       setError(`Revisa tu número de celular de ${phoneCountry.name}.`);
       return;
     }
+    if (!activeMethod) {
+      setError("No pudimos cargar los datos de pago. Escríbenos por WhatsApp.");
+      return;
+    }
+    if (soldOutItem) {
+      setError(`«${soldOutItem.name}» está agotado. Quítalo del carrito para continuar.`);
+      return;
+    }
     if (!receiptFile) {
       setError(`Sube la captura de tu pago por ${activeMethod.label}.`);
       return;
@@ -115,7 +129,9 @@ export default function CheckoutPage() {
     fd.append("customerPhone", composePhone(phoneNational, phoneCountry));
     fd.append("address", address.trim());
     if (district.trim()) fd.append("district", district.trim());
-    fd.append("paymentMethod", method === "yape" ? "YAPE" : "PLIN");
+    fd.append("paymentMethod", activeMethod.id === "yape" ? "YAPE" : "PLIN");
+    // El total que el cliente vio: si cambió, la API avisa en vez de registrarlo
+    fd.append("expectedTotal", totalPrice.toFixed(2));
     fd.append("receipt", receiptFile);
     fd.append(
       "items",
@@ -124,15 +140,18 @@ export default function CheckoutPage() {
 
     setSubmitting(true);
     try {
-      const order = await apiFetch<{ orderNumber: string }>("/api/orders", {
-        method: "POST",
-        body: fd,
-      });
+      const order = await apiFetch<{ orderNumber: string; receiptPdfPath?: string }>(
+        "/api/orders",
+        { method: "POST", body: fd },
+      );
       if (receiptPreview) URL.revokeObjectURL(receiptPreview);
       setOrderNumber(order.orderNumber);
+      setPdfPath(order.receiptPdfPath ?? "");
       setOrderPlaced(true);
       clearCart();
     } catch (err) {
+      // 409 = cambió un precio o se agotó algo: refrescar lo que se ve
+      if (err instanceof ApiError && err.status === 409) void resync();
       setError(
         err instanceof ApiError
           ? err.message
@@ -163,9 +182,18 @@ export default function CheckoutPage() {
               . Verificaremos tu pago y te contactaremos por WhatsApp para
               coordinar el envío.
             </p>
+            {pdfPath && (
+              <a
+                href={`${API_URL}${pdfPath}`}
+                className="mt-6 flex items-center justify-center gap-1.5 border border-border px-5 py-2.5 text-sm font-medium transition hover:border-accent hover:text-accent"
+              >
+                <FileDown className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                Descargar mi boleta (PDF)
+              </a>
+            )}
             <Link
               href="/"
-              className="mt-6 inline-block border border-accent bg-accent px-5 py-2.5 text-sm font-medium text-white transition hover:bg-accent-dark"
+              className="mt-3 inline-block border border-accent bg-accent px-5 py-2.5 text-sm font-medium text-white transition hover:bg-accent-dark"
             >
               Volver a la tienda
             </Link>
@@ -202,6 +230,17 @@ export default function CheckoutPage() {
       <main className="flex-1">
         <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
           <h1 className="font-display text-2xl font-bold sm:text-3xl">Pagar</h1>
+
+          {notices.length > 0 && (
+            <ul
+              className="mt-4 space-y-1 border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+              role="status"
+            >
+              {notices.map((notice) => (
+                <li key={notice}>{notice}</li>
+              ))}
+            </ul>
+          )}
 
           <form
             onSubmit={(e) => void handleSubmit(e)}
@@ -284,9 +323,16 @@ export default function CheckoutPage() {
                 <p className="font-mono text-[11px] uppercase tracking-wider text-text-muted">
                   Método de pago
                 </p>
+                {!activeMethod && (
+                  <p className="mt-3 border border-dashed border-border p-4 text-sm text-text-muted">
+                    {settingsReady
+                      ? "No pudimos cargar los datos de pago. No pagues todavía: escríbenos por WhatsApp o vuelve a cargar la página."
+                      : "Cargando datos de pago…"}
+                  </p>
+                )}
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   {PAYMENT_METHODS.map((pm) => {
-                    const active = method === pm.id;
+                    const active = activeMethod?.id === pm.id;
                     return (
                       <button
                         key={pm.id}
@@ -323,6 +369,7 @@ export default function CheckoutPage() {
                   })}
                 </div>
 
+                {activeMethod && (
                 <div className="mt-4 flex flex-col items-center gap-4 border border-dashed border-border p-4 text-center sm:flex-row sm:items-center sm:text-left">
                   {activeMethod.qr ? (
                     // eslint-disable-next-line @next/next/no-img-element
@@ -344,9 +391,11 @@ export default function CheckoutPage() {
                   )}
                   <div className="text-sm">
                     <p className="text-text-muted">
-                      {activeMethod.qr
-                        ? `Escanea el QR o ${activeMethod.verb.toLowerCase()} al número:`
-                        : `${activeMethod.verb} al número:`}
+                      {!activeMethod.phone
+                        ? "Escanea el QR para pagar"
+                        : activeMethod.qr
+                          ? `Escanea el QR o ${activeMethod.verb.toLowerCase()} al número:`
+                          : `${activeMethod.verb} al número:`}
                     </p>
                     <p className="select-text font-mono text-base font-semibold">
                       {activeMethod.phone}
@@ -356,6 +405,7 @@ export default function CheckoutPage() {
                     </p>
                   </div>
                 </div>
+                )}
 
                 <div className="mt-4">
                   <label className="mb-1 block text-xs text-text-muted">
@@ -421,7 +471,7 @@ export default function CheckoutPage() {
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !activeMethod}
                 className="mt-5 w-full border border-accent bg-accent py-3 text-sm font-medium text-white transition hover:bg-accent-dark disabled:cursor-not-allowed disabled:border-border disabled:bg-surface disabled:text-text-muted"
               >
                 {submitting ? "Enviando pedido…" : "Confirmar pedido"}

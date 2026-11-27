@@ -1,9 +1,9 @@
 import "dotenv/config";
 import fs from "fs";
 import path from "path";
-import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 import { slugify } from "../src/utils/slugify";
+import { hashPassword, newPasswordSchema } from "../src/lib/password";
 
 const prisma = new PrismaClient();
 
@@ -83,26 +83,69 @@ function seedPhotoUrl(n: number): string {
   }
 }
 
-// `SEED_MODE=admin` → solo crea/actualiza el usuario admin (para producción,
-// donde el cliente arma su propio catálogo). Cualquier otro valor → siembra
-// completa con datos de ejemplo (desarrollo local).
+// `SEED_MODE=admin` → solo crea el usuario admin (para producción, donde el
+// cliente arma su propio catálogo). Cualquier otro valor → siembra completa con
+// datos de ejemplo (desarrollo local).
 const ADMIN_ONLY = process.env.SEED_MODE === "admin";
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@electrostock.pe";
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "admin1234";
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+const DEV_PASSWORD = "admin1234"; // solo se usa con una base en esta PC
 
-async function upsertAdmin() {
-  console.log(`Creando/actualizando usuario admin (${ADMIN_EMAIL})…`);
-  const passwordHash = await bcrypt.hash(ADMIN_PASSWORD, 10);
-  await prisma.user.upsert({
-    where: { email: ADMIN_EMAIL },
-    update: { passwordHash },
-    create: {
-      email: ADMIN_EMAIL,
-      passwordHash,
-      name: "Admin AMYTRONICS",
-      role: "ADMIN",
-    },
+function isLocalDatabase(): boolean {
+  try {
+    const host = new URL(process.env.DATABASE_URL ?? "").hostname;
+    return ["localhost", "127.0.0.1", "[::1]"].includes(host);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Crea el primer admin. NUNCA cambia la contraseña de una cuenta que ya existe,
+ * salvo que se pida con RESET_ADMIN_PASSWORD=true (recuperar el acceso).
+ */
+async function ensureAdmin() {
+  const local = isLocalDatabase();
+  const email = ADMIN_EMAIL || "admin@electrostock.pe";
+  const reset = process.env.RESET_ADMIN_PASSWORD === "true";
+
+  const existing = await prisma.user.findFirst({
+    where: { email: { equals: email, mode: "insensitive" } },
   });
+  if (existing && !reset) {
+    console.log(`El usuario ${existing.email} ya existe: no se modifica.`);
+    return;
+  }
+  // Sin ADMIN_EMAIL y con un admin ya creado no se agrega otra cuenta.
+  if (!existing && !ADMIN_EMAIL && (await prisma.user.count({ where: { role: "ADMIN" } })) > 0) {
+    console.log("Ya hay un administrador: no se crea otro.");
+    return;
+  }
+
+  if (ADMIN_PASSWORD) {
+    const check = newPasswordSchema.safeParse(ADMIN_PASSWORD);
+    if (!check.success && !local) throw new Error(check.error.issues[0].message);
+  } else if (!local || reset) {
+    throw new Error("Define ADMIN_PASSWORD (y ADMIN_EMAIL) para crear o restablecer el admin.");
+  }
+  const passwordHash = await hashPassword(ADMIN_PASSWORD || DEV_PASSWORD);
+
+  if (existing) {
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { passwordHash, active: true, role: "ADMIN", tokenVersion: { increment: 1 } },
+    });
+    console.log(`Contraseña restablecida para ${existing.email}.`);
+  } else {
+    await prisma.user.create({
+      data: { email, passwordHash, name: "Admin AMYTRONICS", role: "ADMIN" },
+    });
+    console.log(
+      ADMIN_PASSWORD
+        ? `Admin creado: ${email}`
+        : `Admin local de prueba creado: ${email} / ${DEV_PASSWORD}`,
+    );
+  }
 }
 
 async function upsertStoreSettings() {
@@ -121,10 +164,16 @@ async function upsertStoreSettings() {
 
 async function main() {
   if (ADMIN_ONLY) {
-    await upsertAdmin();
+    await ensureAdmin();
     await upsertStoreSettings();
     console.log("\nModo admin: sin datos de ejemplo. Catálogo vacío listo para el cliente.");
     return;
+  }
+  if (!isLocalDatabase() && process.env.SEED_ALLOW_REMOTE !== "true") {
+    throw new Error(
+      "La base no está en esta PC y el seed completo agregaría productos de ejemplo. " +
+        "Usa SEED_MODE=admin, o SEED_ALLOW_REMOTE=true si de verdad quieres los ejemplos.",
+    );
   }
 
   console.log("Sembrando categorías y subcategorías…");
@@ -160,7 +209,7 @@ async function main() {
     categoryMap.set(cat.name, { id: category.id, subs });
   }
 
-  await upsertAdmin();
+  await ensureAdmin();
   await upsertStoreSettings();
 
   console.log(`Creando ${productsSeed.length} productos de ejemplo…`);
@@ -194,7 +243,7 @@ async function main() {
     });
   }
 
-  console.log("\nListo. Usuario admin: admin@electrostock.pe / admin1234");
+  console.log("\nListo.");
 }
 
 main()

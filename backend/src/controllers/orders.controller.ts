@@ -1,10 +1,13 @@
 import type { Request, Response } from "express";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { HttpError } from "../lib/errors";
 import { generateOrderNumber } from "../utils/slugify";
-import { saveUpload, removeUpload } from "../middleware/upload";
+import { assertImages, detectImage, saveUpload, removeUpload } from "../middleware/upload";
 import { buildOrderPdf } from "../utils/order-pdf";
+import { notifyOrder } from "../lib/order-notification";
+import { isValidOrderPdfToken, orderPdfToken } from "../lib/order-pdf-token";
 
 const ORDER_STATUSES = [
   "PENDIENTE_VERIFICACION",
@@ -27,15 +30,19 @@ const orderItemSchema = z.object({
 });
 
 const orderInputSchema = z.object({
-  customerName: z.string().min(1, "El nombre es obligatorio.").max(120),
+  customerName: z.string().trim().min(2, "El nombre es obligatorio.").max(120),
   customerPhone: z
     .string()
-    .min(6, "Ingresa un celular válido.")
-    .max(20, "Ingresa un celular válido."),
-  address: z.string().min(1, "La dirección es obligatoria.").max(200),
-  district: z.string().max(120).optional(),
+    .trim()
+    .max(20, "Ingresa un celular válido.")
+    .regex(/^\+?[\d\s()-]+$/, "Ingresa un celular válido.")
+    .refine((v) => v.replace(/\D/g, "").length >= 6, "Ingresa un celular válido."),
+  address: z.string().trim().min(5, "La dirección es obligatoria.").max(200),
+  district: z.string().trim().max(120).optional(),
   paymentMethod: z.enum(["YAPE", "PLIN"]),
   items: z.string().min(1), // JSON string (multipart no soporta arrays anidados directo)
+  // Total que el cliente vio en pantalla (y pagó). Si ya no coincide, se avisa.
+  expectedTotal: z.coerce.number().nonnegative().optional(),
 });
 
 export async function createOrder(req: Request, res: Response) {
@@ -59,6 +66,7 @@ export async function createOrder(req: Request, res: Response) {
   if (!file) {
     throw new HttpError(400, "Sube la captura del comprobante de pago.");
   }
+  assertImages([file]);
 
   const productIds = items.map((i) => i.productId);
   const products = await prisma.product.findMany({ where: { id: { in: productIds } } });
@@ -66,39 +74,110 @@ export async function createOrder(req: Request, res: Response) {
     throw new HttpError(400, "Uno o más productos del carrito ya no existen.");
   }
 
+  const soldOut = products.find((p) => p.stock === "AGOTADO");
+  if (soldOut) {
+    throw new HttpError(409, `«${soldOut.name}» está agotado. Quítalo del carrito para continuar.`);
+  }
+
   const orderItemsData = items.map((item) => {
     const product = products.find((p) => p.id === item.productId)!;
     return {
       product: { connect: { id: product.id } },
       name: product.name,
+      sku: product.sku,
       price: product.price,
       qty: item.qty,
     };
   });
 
   const total = orderItemsData.reduce(
-    (sum, item) => sum + Number(item.price) * item.qty,
-    0
+    (sum, item) => sum.plus(item.price.times(item.qty)),
+    new Prisma.Decimal(0),
   );
+
+  const { expectedTotal } = parsed.data;
+  if (expectedTotal !== undefined && Math.abs(total.toNumber() - expectedTotal) > 0.005) {
+    throw new HttpError(
+      409,
+      `Los precios cambiaron mientras comprabas. El total actual es S/ ${total.toFixed(2)}. Revisa tu pedido; si ya pagaste, escríbenos por WhatsApp.`,
+    );
+  }
 
   const receiptUrl = await saveUpload(file, "receipts");
 
-  const order = await prisma.order.create({
-    data: {
-      orderNumber: generateOrderNumber(),
-      customerName: parsed.data.customerName,
-      customerPhone: parsed.data.customerPhone,
-      address: parsed.data.address,
-      district: parsed.data.district,
-      paymentMethod: parsed.data.paymentMethod,
-      receiptUrl,
-      total,
-      items: { create: orderItemsData },
-    },
-    include: { items: true },
+  const insert = () =>
+    prisma.order.create({
+      data: {
+        orderNumber: generateOrderNumber(),
+        customerName: parsed.data.customerName,
+        customerPhone: parsed.data.customerPhone,
+        address: parsed.data.address,
+        district: parsed.data.district || null,
+        paymentMethod: parsed.data.paymentMethod,
+        receiptUrl,
+        total,
+        items: { create: orderItemsData },
+      },
+    });
+
+  let order: Awaited<ReturnType<typeof insert>> | undefined;
+  try {
+    for (let attempt = 1; !order; attempt++) {
+      try {
+        order = await insert();
+      } catch (e) {
+        const duplicated = e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
+        if (!duplicated || attempt >= 5) throw e;
+      }
+    }
+  } catch (e) {
+    await removeUpload(receiptUrl); // no dejar la captura huérfana
+    throw e;
+  }
+
+  // La respuesta es pública: solo lo que el cliente necesita.
+  res.status(201).json({
+    id: order.id,
+    orderNumber: order.orderNumber,
+    total: order.total,
+    status: order.status,
+    receiptPdfPath: `/api/orders/public/${order.id}/pdf?t=${orderPdfToken(order.id)}`,
   });
 
-  res.status(201).json(order);
+  // En segundo plano: el cliente no espera al correo y un fallo no afecta su pedido.
+  void notifyOrder(order.id, {
+    automatic: true,
+    receipt: {
+      filename: `captura-pago-${order.orderNumber}${detectImage(file.buffer)!.ext}`,
+      content: file.buffer,
+    },
+  });
+}
+
+async function sendOrderPdf(orderId: string, res: Response) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { items: true },
+  });
+  if (!order) throw new HttpError(404, "Pedido no encontrado.");
+
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="boleta-${order.orderNumber}.pdf"`
+  );
+
+  const doc = buildOrderPdf(order);
+  doc.pipe(res);
+  doc.end();
+}
+
+/** Público: el cliente descarga SU boleta con el enlace firmado. */
+export async function getPublicOrderPdf(req: Request, res: Response) {
+  if (!isValidOrderPdfToken(req.params.id, req.query.t)) {
+    throw new HttpError(404, "Enlace no válido.");
+  }
+  await sendOrderPdf(req.params.id, res);
 }
 
 // ---------- Admin ----------
@@ -126,21 +205,14 @@ export async function getOrder(req: Request, res: Response) {
 }
 
 export async function getOrderReceiptPdf(req: Request, res: Response) {
-  const order = await prisma.order.findUnique({
-    where: { id: req.params.id },
-    include: { items: true },
-  });
-  if (!order) throw new HttpError(404, "Pedido no encontrado.");
+  await sendOrderPdf(req.params.id, res);
+}
 
-  res.setHeader("Content-Type", "application/pdf");
-  res.setHeader(
-    "Content-Disposition",
-    `attachment; filename="boleta-${order.orderNumber}.pdf"`
-  );
-
-  const doc = buildOrderPdf(order);
-  doc.pipe(res);
-  doc.end();
+/** Reenvía el correo de aviso de un pedido. */
+export async function resendOrderNotification(req: Request, res: Response) {
+  const result = await notifyOrder(req.params.id, { automatic: false });
+  if (!result.ok) throw new HttpError(400, result.error);
+  res.json({ ok: true });
 }
 
 const statusSchema = z.object({

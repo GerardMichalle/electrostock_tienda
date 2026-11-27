@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { HttpError } from "../lib/errors";
-import { saveUpload, removeUpload } from "../middleware/upload";
+import { assertImages, saveUpload, removeUpload } from "../middleware/upload";
 
 const SETTINGS_ID = "main";
 
@@ -14,10 +14,23 @@ const EMPTY = {
   plinQrUrl: null as string | null,
 };
 
+// Lista blanca de lo que puede ver un visitante. Los correos de aviso viven en
+// la misma fila y NO deben salir por aquí.
+const PUBLIC_FIELDS = {
+  id: true,
+  businessName: true,
+  yapeNumber: true,
+  yapeQrUrl: true,
+  plinNumber: true,
+  plinQrUrl: true,
+  updatedAt: true,
+} as const;
+
 /** Lectura pública: el checkout muestra el número y el QR a cualquier visitante. */
 export async function getSettings(_req: Request, res: Response) {
   const settings = await prisma.storeSettings.findUnique({
     where: { id: SETTINGS_ID },
+    select: PUBLIC_FIELDS,
   });
   res.json(settings ?? { id: SETTINGS_ID, ...EMPTY });
 }
@@ -31,9 +44,10 @@ const updateSchema = z.object({
   plinQrClear: z.string().optional(),
 });
 
-const clean = (v?: string): string | null => {
-  const t = v?.trim();
-  return t ? t : null;
+// undefined = no se envió (no tocar) · "" = borrar · texto = guardar
+const clean = (v?: string): string | null | undefined => {
+  if (v === undefined) return undefined;
+  return v.trim() || null;
 };
 
 type MulterFiles = Record<string, Express.Multer.File[]> | undefined;
@@ -46,6 +60,8 @@ export async function updateSettings(req: Request, res: Response) {
   }
   const data = parsed.data;
   const files = req.files as MulterFiles;
+  // Se validan antes de tocar nada: así no se borra el QR actual por un archivo malo.
+  assertImages(Object.values(files ?? {}).flat());
 
   const current = await prisma.storeSettings.findUnique({
     where: { id: SETTINGS_ID },
@@ -90,6 +106,7 @@ export async function updateSettings(req: Request, res: Response) {
       ...(yapeQrUrl !== undefined ? { yapeQrUrl } : {}),
       ...(plinQrUrl !== undefined ? { plinQrUrl } : {}),
     },
+    select: PUBLIC_FIELDS,
   });
 
   res.json(updated);

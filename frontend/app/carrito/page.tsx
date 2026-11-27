@@ -5,12 +5,13 @@ import Link from "next/link";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import ProductImage from "@/components/ProductImage";
-import { useCart, CART_MAX_QTY } from "@/lib/cart-context";
+import { useCart, useCatalogSync, CART_MAX_QTY } from "@/lib/cart-context";
 import yapeBadge from "@/src/img/yape-badge.png";
 import plinBadge from "@/src/img/plin-badge.png";
 
 export default function CartPage() {
   const { items, ready, updateQty, removeItem, totalPrice } = useCart();
+  const { notices } = useCatalogSync();
 
   return (
     <>
@@ -20,6 +21,17 @@ export default function CartPage() {
           <h1 className="font-display text-2xl font-bold sm:text-3xl">
             Carrito de compras
           </h1>
+
+          {notices.length > 0 && (
+            <ul
+              className="mt-4 space-y-1 border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+              role="status"
+            >
+              {notices.map((notice) => (
+                <li key={notice}>{notice}</li>
+              ))}
+            </ul>
+          )}
 
           {!ready ? (
             <p className="mt-6 text-sm text-text-muted">Cargando…</p>

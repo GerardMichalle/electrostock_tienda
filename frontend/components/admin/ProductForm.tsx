@@ -37,12 +37,14 @@ export default function ProductForm({
   onSubmit,
   onDelete,
   onDeleteImage,
+  onReorderImages,
 }: {
   mode: FormMode;
   initialProduct?: Product;
   onSubmit: (formData: FormData) => Promise<Result>;
   onDelete?: () => void;
   onDeleteImage?: (imageId: string) => Promise<Result>;
+  onReorderImages?: (imageIds: string[]) => Promise<Result>;
 }) {
   const router = useRouter();
   const categories = useCategories();
@@ -77,6 +79,24 @@ export default function ProductForm({
 
   const activeCategory =
     categories.find((c) => c.id === categoryId) ?? categories[0];
+  // Si las categorías llegan después de abrir el formulario, el estado sigue
+  // vacío: se usa la que se está mostrando en pantalla.
+  const selectedSubcategoryId =
+    activeCategory?.subcategories.find((s) => s.id === subcategoryId)?.id ??
+    activeCategory?.subcategories[0]?.id ??
+    "";
+
+  async function makeMainImage(imageId: string) {
+    if (!onReorderImages) return;
+    const next = [
+      ...existingImages.filter((img) => img.id === imageId),
+      ...existingImages.filter((img) => img.id !== imageId),
+    ];
+    setError("");
+    const res = await onReorderImages(next.map((img) => img.id));
+    if (res.ok) setExistingImages(next);
+    else setError(res.error ?? "No se pudo cambiar la foto principal.");
+  }
 
   function handleCategoryChange(id: string) {
     setCategoryId(id);
@@ -86,7 +106,10 @@ export default function ProductForm({
 
   function addFiles(files: FileList | null) {
     if (!files) return;
-    setNewFiles((prev) => [...prev, ...Array.from(files)]);
+    // Copiar YA: justo después se vacía el input y la FileList queda sin nada,
+    // y React puede ejecutar el actualizador más tarde.
+    const picked = Array.from(files);
+    setNewFiles((prev) => [...prev, ...picked]);
   }
 
   function removeNewFile(index: number) {
@@ -113,8 +136,8 @@ export default function ProductForm({
       return;
     }
     const priceNum = Number(price);
-    if (Number.isNaN(priceNum) || priceNum < 0) {
-      setError("El precio debe ser un número válido.");
+    if (Number.isNaN(priceNum) || priceNum <= 0) {
+      setError("El precio debe ser mayor a 0.");
       return;
     }
     if (compareAtPrice.trim()) {
@@ -126,7 +149,7 @@ export default function ProductForm({
         return;
       }
     }
-    if (!subcategoryId) {
+    if (!selectedSubcategoryId) {
       setError(
         "Esta categoría no tiene subcategorías. Crea una en la sección Categorías antes de publicar aquí.",
       );
@@ -141,6 +164,10 @@ export default function ProductForm({
       setError("El producto debe tener al menos una foto.");
       return;
     }
+    if (totalPhotos > 8) {
+      setError("Máximo 8 fotos por producto. Quita algunas.");
+      return;
+    }
 
     const fd = new FormData();
     fd.append("name", name.trim());
@@ -148,15 +175,16 @@ export default function ProductForm({
     fd.append("price", price);
     // Siempre se envía (aunque vaya vacío) para poder quitar la oferta al editar.
     fd.append("compareAtPrice", compareAtPrice.trim());
-    fd.append("categoryId", categoryId);
-    fd.append("subcategoryId", subcategoryId);
+    fd.append("categoryId", activeCategory?.id ?? "");
+    fd.append("subcategoryId", selectedSubcategoryId);
     fd.append("stock", STOCK_TO_API[stock]);
     fd.append("spec", spec.trim());
     fd.append("description", description.trim());
     // La ficha ampliada siempre se envía (aunque vaya vacía) para que al
     // borrar todos los bloques en edición el backend la deje en NULL.
     fd.append("details", JSON.stringify(cleanDetails(details)));
-    if (videoUrl.trim()) fd.append("videoUrl", videoUrl.trim());
+    // Siempre se envía: vacío significa "quitar el video"
+    fd.append("videoUrl", videoUrl.trim());
     newFiles.forEach((file) => fd.append("images", file));
 
     setSubmitting(true);
@@ -252,7 +280,7 @@ export default function ProductForm({
             Subcategoría
           </label>
           <select
-            value={subcategoryId}
+            value={selectedSubcategoryId}
             onChange={(e) => setSubcategoryId(e.target.value)}
             disabled={!activeCategory?.subcategories.length}
             className="w-full border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-accent disabled:cursor-not-allowed disabled:text-text-muted"
@@ -323,12 +351,27 @@ export default function ProductForm({
             Fotos del producto
           </label>
           <div className="flex flex-wrap gap-3">
-            {existingImages.map((img) => (
+            {existingImages.map((img, i) => (
               <div
                 key={img.id}
                 className="relative h-20 w-20 overflow-hidden border border-border bg-surface"
               >
                 <ProductImage src={img.url} alt="Foto del producto" />
+                {i === 0 ? (
+                  <span className="absolute inset-x-0 bottom-0 bg-accent py-0.5 text-center text-[10px] font-medium text-white">
+                    Principal
+                  </span>
+                ) : (
+                  onReorderImages && (
+                    <button
+                      type="button"
+                      onClick={() => void makeMainImage(img.id)}
+                      className="absolute inset-x-0 bottom-0 bg-bg/95 py-0.5 text-center text-[10px] font-medium text-accent"
+                    >
+                      Hacer principal
+                    </button>
+                  )
+                )}
                 <button
                   type="button"
                   onClick={() => removeExistingImage(img.id)}
@@ -376,7 +419,7 @@ export default function ProductForm({
           </div>
           <p className="mt-1 font-mono text-[11px] text-text-muted">
             La primera foto se usa como imagen principal. Máximo 8 fotos, 8&nbsp;MB
-            cada una.
+            cada una (JPG, PNG, WebP, GIF o HEIC).
           </p>
         </div>
 
@@ -387,9 +430,13 @@ export default function ProductForm({
           <input
             value={videoUrl}
             onChange={(e) => setVideoUrl(e.target.value)}
-            placeholder="https://www.youtube.com/embed/..."
+            placeholder="https://www.youtube.com/watch?v=..."
             className="w-full border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-accent"
           />
+          <p className="mt-1 font-mono text-[11px] text-text-muted">
+            Pega el enlace tal como lo copias de YouTube o Vimeo. Déjalo vacío para
+            quitar el video.
+          </p>
         </div>
       </div>
 

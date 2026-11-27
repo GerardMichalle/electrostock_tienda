@@ -1,7 +1,45 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { useProducts, useCategories, useAdminOrders } from "@/lib/admin-store";
+import {
+  useProducts,
+  useCategories,
+  useAdminOrders,
+  type AdminOrder,
+} from "@/lib/admin-store";
+
+// Un pedido cuenta como venta cuando ya se confirmó el pago
+const SOLD = new Set<AdminOrder["status"]>(["PAGO_VERIFICADO", "ENVIADO", "ENTREGADO"]);
+
+/** "2026-11-27" en hora de Perú. */
+const limaDay = (date: Date) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(date);
+
+const soles = (value: number) => `S/ ${value.toFixed(2)}`;
+
+function salesSummary(orders: AdminOrder[], today: string) {
+  const sold = orders.filter((o) => SOLD.has(o.status));
+  const total = (list: AdminOrder[]) => list.reduce((sum, o) => sum + Number(o.total), 0);
+  const ofToday = sold.filter((o) => limaDay(new Date(o.createdAt)) === today);
+  const ofMonth = sold.filter((o) =>
+    limaDay(new Date(o.createdAt)).startsWith(today.slice(0, 7)),
+  );
+
+  const units = new Map<string, number>();
+  for (const order of sold) {
+    for (const item of order.items) {
+      units.set(item.name, (units.get(item.name) ?? 0) + item.qty);
+    }
+  }
+
+  return {
+    today: { count: ofToday.length, total: total(ofToday) },
+    month: { count: ofMonth.length, total: total(ofMonth) },
+    all: { count: sold.length, total: total(sold) },
+    top: [...units].sort((a, b) => b[1] - a[1]).slice(0, 5),
+  };
+}
 
 export default function AdminDashboard() {
   const { products, ready } = useProducts();
@@ -11,18 +49,89 @@ export default function AdminDashboard() {
   const enStock = products.filter((p) => p.stock === "En stock").length;
   const agotado = products.filter((p) => p.stock === "Agotado").length;
   const bajoPedido = products.filter((p) => p.stock === "Bajo pedido").length;
-  const pendientes = orders.filter(
-    (o) => o.status === "PENDIENTE_VERIFICACION",
-  ).length;
+  const pendingOrders = orders.filter((o) => o.status === "PENDIENTE_VERIFICACION");
+  const pendientes = pendingOrders.length;
+  const [today] = useState(() => limaDay(new Date()));
+  const sales = salesSummary(orders, today);
 
   return (
     <div>
       <h1 className="font-display text-2xl font-bold">Resumen</h1>
       <p className="mt-1 text-sm text-text-muted">
-        Vista general de tu catálogo.
+        Vista general de tus ventas y tu catálogo.
       </p>
 
-      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mt-6 grid gap-4 sm:grid-cols-3">
+        {(
+          [
+            ["Ventas de hoy", sales.today],
+            ["Ventas del mes", sales.month],
+            ["Ventas totales", sales.all],
+          ] as const
+        ).map(([label, data]) => (
+          <div key={label} className="border border-border bg-bg p-4">
+            <p className="font-mono text-[11px] uppercase tracking-wider text-text-muted">
+              {label}
+            </p>
+            <p className="mt-1 select-text font-display text-2xl font-bold text-accent">
+              {ordersReady ? soles(data.total) : "—"}
+            </p>
+            <p className="font-mono text-[11px] text-text-muted">
+              {ordersReady
+                ? `${data.count} ${data.count === 1 ? "pedido pagado" : "pedidos pagados"}`
+                : ""}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <div className="border border-border bg-bg p-4">
+          <p className="font-mono text-[11px] uppercase tracking-wider text-text-muted">
+            Últimos pendientes
+          </p>
+          {pendingOrders.length === 0 ? (
+            <p className="mt-3 text-sm text-text-muted">No hay pedidos por verificar.</p>
+          ) : (
+            <ul className="mt-2 divide-y divide-border text-sm">
+              {pendingOrders.slice(0, 5).map((o) => (
+                <li key={o.id}>
+                  <Link
+                    href={`/admin/pedidos?pedido=${o.orderNumber}`}
+                    className="flex justify-between gap-3 py-2 hover:text-accent"
+                  >
+                    <span className="min-w-0 truncate">
+                      {o.orderNumber} · {o.customerName}
+                    </span>
+                    <span className="shrink-0 font-medium">{soles(Number(o.total))}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="border border-border bg-bg p-4">
+          <p className="font-mono text-[11px] uppercase tracking-wider text-text-muted">
+            Productos más vendidos
+          </p>
+          {sales.top.length === 0 ? (
+            <p className="mt-3 text-sm text-text-muted">
+              Aparecerán cuando confirmes pagos.
+            </p>
+          ) : (
+            <ul className="mt-2 divide-y divide-border text-sm">
+              {sales.top.map(([name, qty]) => (
+                <li key={name} className="flex justify-between gap-3 py-2">
+                  <span className="min-w-0 truncate">{name}</span>
+                  <span className="shrink-0 font-medium">{qty} uds.</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border border-border bg-bg p-4">
           <p className="font-mono text-[11px] uppercase tracking-wider text-text-muted">
             Total productos

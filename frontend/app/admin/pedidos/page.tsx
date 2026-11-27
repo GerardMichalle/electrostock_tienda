@@ -3,15 +3,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Download,
   ExternalLink,
   FileDown,
+  Mail,
   MessageCircle,
+  RefreshCw,
   Search,
   Trash2,
   X,
 } from "lucide-react";
 import { assetUrl } from "@/lib/api";
+import { downloadCsv } from "@/lib/csv";
 import {
+  useAdminAuth,
   useAdminOrders,
   type AdminOrder,
   type OrderStatus,
@@ -93,11 +98,43 @@ function buildWhatsappLink(order: AdminOrder): string | null {
   return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
 }
 
+function exportOrders(orders: AdminOrder[]) {
+  downloadCsv(`pedidos-${new Date().toISOString().slice(0, 10)}.csv`, [
+    ["Pedido", "Fecha", "Estado", "Cliente", "Celular", "Dirección", "Distrito", "Pago", "Productos", "Total (S/)"],
+    ...orders.map((o) => [
+      o.orderNumber,
+      formatDate(o.createdAt),
+      STATUS_LABEL[o.status],
+      o.customerName,
+      o.customerPhone.replace(/^\+/, ""),
+      o.address,
+      o.district ?? "",
+      o.paymentMethod,
+      o.items.map((i) => `${i.qty} x ${i.name}${i.sku ? ` (${i.sku})` : ""}`).join(" | "),
+      Number(o.total).toFixed(2),
+    ]),
+  ]);
+}
+
 export default function AdminOrdersPage() {
-  const { orders, ready, error, setStatus, deleteOrder, downloadReceiptPdf } =
-    useAdminOrders();
+  const {
+    orders,
+    ready,
+    error,
+    reload,
+    setStatus,
+    deleteOrder,
+    downloadReceiptPdf,
+    resendNotification,
+  } = useAdminOrders();
+  const { user } = useAdminAuth();
   const [filter, setFilter] = useState<OrderStatus | "TODOS">("TODOS");
-  const [query, setQuery] = useState("");
+  // El botón del correo llega como /admin/pedidos?pedido=ES-123
+  const [query, setQuery] = useState(() =>
+    typeof window === "undefined"
+      ? ""
+      : (new URLSearchParams(window.location.search).get("pedido") ?? ""),
+  );
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -210,6 +247,26 @@ export default function AdminOrdersPage() {
               : `Mostrando ${rangeStart}–${rangeEnd} de ${filtered.length}`}
           </p>
         )}
+        <div className="ml-auto flex gap-2">
+          <button
+            type="button"
+            onClick={() => void reload()}
+            title="Los pedidos nuevos también aparecen solos cada minuto"
+            className="inline-flex items-center gap-1.5 border border-border px-3 py-1.5 text-xs font-medium transition hover:border-accent hover:text-accent"
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            Actualizar
+          </button>
+          <button
+            type="button"
+            onClick={() => exportOrders(filtered)}
+            disabled={filtered.length === 0}
+            className="inline-flex items-center gap-1.5 border border-border px-3 py-1.5 text-xs font-medium transition hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            Exportar a Excel
+          </button>
+        </div>
       </div>
 
       {!ready && (
@@ -250,6 +307,8 @@ export default function AdminOrdersPage() {
           onStatus={setStatus}
           onDelete={deleteOrder}
           onDownloadPdf={downloadReceiptPdf}
+          onResend={resendNotification}
+          canDelete={user?.role === "ADMIN"}
         />
       )}
     </div>
@@ -369,13 +428,19 @@ function OrderDetailModal({
   onStatus,
   onDelete,
   onDownloadPdf,
+  onResend,
+  canDelete,
 }: {
   order: AdminOrder;
   onClose: () => void;
   onStatus: (id: string, status: OrderStatus) => Promise<Result>;
   onDelete: (id: string) => Promise<Result>;
   onDownloadPdf: (id: string, orderNumber: string) => Promise<Result>;
+  onResend: (id: string) => Promise<Result>;
+  canDelete: boolean;
 }) {
+  const [mailBusy, setMailBusy] = useState(false);
+  const [mailMessage, setMailMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -412,6 +477,14 @@ function OrderDetailModal({
     const res = await onDownloadPdf(order.id, order.orderNumber);
     setPdfBusy(false);
     if (!res.ok) setErr(res.error ?? "No se pudo descargar la boleta.");
+  }
+
+  async function handleResend() {
+    setMailBusy(true);
+    setMailMessage("");
+    const res = await onResend(order.id);
+    setMailBusy(false);
+    setMailMessage(res.ok ? "Aviso enviado." : (res.error ?? "No se pudo enviar."));
   }
 
   async function handleDelete() {
@@ -525,6 +598,10 @@ function OrderDetailModal({
                 <li key={item.id} className="flex justify-between gap-3">
                   <span className="select-text text-text-muted">
                     {item.qty}× {item.name}
+                    <span className="block font-mono text-[11px]">
+                      {item.sku ? `SKU ${item.sku} · ` : ""}
+                      {money(item.price)} c/u
+                    </span>
                   </span>
                   <span className="shrink-0 font-medium">
                     {money(Number(item.price) * item.qty)}
@@ -572,6 +649,34 @@ function OrderDetailModal({
             )}
           </div>
 
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-dashed border-border pt-3 text-xs">
+            <Mail className="h-3.5 w-3.5 shrink-0 text-text-muted" strokeWidth={1.75} />
+            {order.notifyError ? (
+              <span className="min-w-0 flex-1 text-red-600">
+                El aviso por correo no salió: {order.notifyError}
+              </span>
+            ) : (
+              <span className="min-w-0 flex-1 text-text-muted">
+                {order.notifiedAt
+                  ? `Aviso enviado por correo el ${formatDate(order.notifiedAt)}`
+                  : "Sin aviso por correo"}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleResend()}
+              disabled={mailBusy}
+              className="border border-border px-2.5 py-1.5 font-medium transition hover:border-accent hover:text-accent disabled:opacity-50"
+            >
+              {mailBusy ? "Enviando…" : order.notifiedAt ? "Reenviar" : "Enviar aviso"}
+            </button>
+            {mailMessage && !order.notifyError && (
+              <span className="w-full text-text-muted" role="status">
+                {mailMessage}
+              </span>
+            )}
+          </div>
+
           <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-dashed border-border pt-3">
             <label className="font-mono text-[11px] uppercase tracking-wider text-text-muted">
               Cambiar estado
@@ -596,6 +701,7 @@ function OrderDetailModal({
             {err && <span className="text-xs text-red-600">{err}</span>}
           </div>
 
+          {canDelete && (
           <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-dashed border-border pt-3">
             {confirmDel ? (
               <span className="ml-auto inline-flex items-center gap-2 text-xs">
@@ -629,6 +735,7 @@ function OrderDetailModal({
               </button>
             )}
           </div>
+          )}
         </div>
       </div>
     </div>,

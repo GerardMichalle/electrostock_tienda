@@ -9,6 +9,7 @@ import {
   updateProduct,
   deleteProduct,
   deleteProductImage,
+  reorderProductImages,
 } from "../controllers/products.controller";
 
 const router = Router();
@@ -31,6 +32,12 @@ router.patch(
   requireRole("ADMIN", "STAFF"),
   uploadProductImages.array("images", 8),
   asyncHandler(updateProduct)
+);
+router.patch(
+  "/:id/images/order",
+  requireAuth,
+  requireRole("ADMIN", "STAFF"),
+  asyncHandler(reorderProductImages)
 );
 router.delete("/:id", requireAuth, requireRole("ADMIN", "STAFF"), asyncHandler(deleteProduct));
 router.delete(

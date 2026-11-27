@@ -44,25 +44,72 @@ const UPLOAD_ROOT = path.join(__dirname, "..", "..", "uploads");
 
 type Subfolder = "products" | "receipts" | "settings";
 
+const ONLY_IMAGES = "Solo se permiten imágenes JPG, PNG, WebP, GIF o HEIC.";
+
+/**
+ * Identifica la imagen por sus primeros bytes. El `mimetype` y el nombre del
+ * archivo los elige quien lo envía (se puede disfrazar un .html de imagen), así
+ * que no sirven como prueba. SVG queda fuera a propósito: puede llevar código.
+ */
+export function detectImage(buffer: Buffer): { ext: string; mime: string } | null {
+  const ascii = (from: number, to: number) => buffer.toString("latin1", from, to);
+  if (buffer.length < 12) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: ".jpg", mime: "image/jpeg" };
+  }
+  if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return { ext: ".png", mime: "image/png" };
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") {
+    return { ext: ".webp", mime: "image/webp" };
+  }
+  if (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a") {
+    return { ext: ".gif", mime: "image/gif" };
+  }
+  // Fotos de iPhone (HEIC/HEIF) y AVIF
+  if (ascii(4, 8) === "ftyp") {
+    const brand = ascii(8, 12);
+    if (["heic", "heix", "hevc", "heim", "heis", "mif1", "msf1", "heif"].includes(brand)) {
+      return { ext: ".heic", mime: "image/heic" };
+    }
+    if (brand === "avif") return { ext: ".avif", mime: "image/avif" };
+  }
+  return null;
+}
+
+/** Rechaza con 400 si alguno no es una imagen real. Llamar ANTES de guardar. */
+export function assertImages(files: Express.Multer.File[]): void {
+  if (files.some((file) => !detectImage(file.buffer))) {
+    throw new HttpError(400, ONLY_IMAGES);
+  }
+}
+
 const imageFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
   if (!file.mimetype.startsWith("image/")) {
-    cb(new HttpError(400, "Solo se permiten imágenes (JPG, PNG, WebP…)."));
+    cb(new HttpError(400, ONLY_IMAGES));
     return;
   }
   cb(null, true);
 };
 
-function makeUploader() {
+// Topes por ruta: sin ellos se puede enviar miles de campos o textos enormes.
+function makeUploader(limits: { files: number; fields: number; fieldSize: number }) {
   return multer({
     storage: multer.memoryStorage(),
     fileFilter: imageFilter,
-    limits: { fileSize: 8 * 1024 * 1024 }, // 8 MB por imagen
+    limits: {
+      fileSize: 8 * 1024 * 1024, // 8 MB por imagen
+      parts: limits.files + limits.fields,
+      ...limits,
+    },
   });
 }
 
-export const uploadProductImages = makeUploader();
-export const uploadReceipt = makeUploader();
-export const uploadSettings = makeUploader();
+export const uploadProductImages = makeUploader({
+  files: 8,
+  fields: 20,
+  fieldSize: 100 * 1024,
+});
+export const uploadReceipt = makeUploader({ files: 1, fields: 12, fieldSize: 16 * 1024 });
+export const uploadSettings = makeUploader({ files: 2, fields: 10, fieldSize: 4 * 1024 });
 
 /**
  * Guarda el archivo recibido por multer y devuelve la URL que se persiste en
@@ -73,6 +120,7 @@ export async function saveUpload(
   file: Express.Multer.File,
   subfolder: Subfolder,
 ): Promise<string> {
+  assertImages([file]);
   if (cloudinaryReady) {
     return uploadToCloudinary(file, subfolder);
   }
@@ -80,10 +128,11 @@ export async function saveUpload(
 }
 
 /** Sube varios archivos y devuelve sus URLs en el mismo orden de entrada. */
-export function saveUploads(
+export async function saveUploads(
   files: Express.Multer.File[],
   subfolder: Subfolder,
 ): Promise<string[]> {
+  assertImages(files); // todos válidos antes de guardar el primero
   return Promise.all(files.map((file) => saveUpload(file, subfolder)));
 }
 
@@ -162,7 +211,8 @@ async function saveToDisk(
 ): Promise<string> {
   const dir = path.join(UPLOAD_ROOT, subfolder);
   await fs.promises.mkdir(dir, { recursive: true });
-  const ext = path.extname(file.originalname) || ".jpg";
+  // La extensión sale del contenido real, nunca del nombre que envió el cliente.
+  const ext = detectImage(file.buffer)!.ext;
   const name = `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
   await fs.promises.writeFile(path.join(dir, name), file.buffer);
   return `/uploads/${subfolder}/${name}`;

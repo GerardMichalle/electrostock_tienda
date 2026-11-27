@@ -56,6 +56,11 @@ model StoreSettings {
   yapeQrUrl    String?  @map("url_qr_yape")
   plinNumber   String?  @map("numero_plin")
   plinQrUrl    String?  @map("url_qr_plin")
+  // Avisos de pedidos nuevos por correo. Son PRIVADOS: GET /api/settings es
+  // público y no debe devolverlos (se leen en /api/notifications).
+  notifyEnabled Boolean @default(true) @map("avisos_activos")
+  notifyName    String? @map("nombre_aviso") // "Hola <nombre>, tienes un pedido…"
+  notifyEmails  String? @map("correos_aviso") // separados por coma
   updatedAt    DateTime @updatedAt @map("actualizado_en")
 
   @@map("configuracion_tienda")
@@ -67,6 +72,11 @@ model User {
   passwordHash String   @map("contrasena_hash")
   name         String   @map("nombre")
   role         Role     @default(ADMIN) @map("rol")
+  active       Boolean  @default(true) @map("activo")
+  // Se incrementa al cambiar contraseña, rol o desactivar: invalida al instante
+  // todas las sesiones (tokens) emitidas antes.
+  tokenVersion Int      @default(0) @map("version_sesion")
+  lastLoginAt  DateTime? @map("ultimo_acceso")
   createdAt    DateTime @default(now()) @map("creado_en")
   updatedAt    DateTime @updatedAt @map("actualizado_en")
 
@@ -155,6 +165,9 @@ model Order {
   receiptUrl    String        @map("url_comprobante")
   status        OrderStatus   @default(PENDIENTE_VERIFICACION) @map("estado")
   total         Decimal       @db.Decimal(10, 2)
+  // Estado del aviso por correo al dueño (para verlo y reenviarlo en el panel)
+  notifiedAt    DateTime?     @map("aviso_enviado_en")
+  notifyError   String?       @map("aviso_error")
   items         OrderItem[]
   createdAt     DateTime      @default(now()) @map("creado_en")
   updatedAt     DateTime      @updatedAt @map("actualizado_en")
@@ -172,6 +185,7 @@ model OrderItem {
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
   productId String?  @map("producto_id")
   name      String   @map("nombre")
+  sku       String?  // copia del SKU al momento de la compra (null en pedidos antiguos)
   price     Decimal  @map("precio") @db.Decimal(10, 2)
   qty       Int      @map("cantidad")
 

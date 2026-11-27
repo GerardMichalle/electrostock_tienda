@@ -9,11 +9,12 @@ const router = Router();
 // Público — el checkout muestra el número y el QR de pago
 router.get("/", asyncHandler(getSettings));
 
-// Admin — multipart porque los QR son imágenes
+// Solo ADMIN: aquí se decide a qué número y QR le pagan a la tienda.
+// Multipart porque los QR son imágenes.
 router.patch(
   "/",
   requireAuth,
-  requireRole("ADMIN", "STAFF"),
+  requireRole("ADMIN"),
   uploadSettings.fields([
     { name: "yapeQrFile", maxCount: 1 },
     { name: "plinQrFile", maxCount: 1 },

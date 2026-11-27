@@ -2,6 +2,7 @@
 --  AMYTRONICS  ·  Esquema de base de datos (estado actual, en español)
 --  Motor: PostgreSQL   ·   ORM: Prisma 6   ·   Hosting: Neon
 --  Generado desde backend/prisma/schema.prisma el 2026-11-08
+--  Actualizado el 2026-11-27 (usuarios del equipo y avisos por correo)
 --
 --  Convención de nombres: español en snake_case (tablas en plural).
 --  El código usa nombres en inglés (modelos de Prisma); el schema.prisma los
@@ -47,6 +48,9 @@ CREATE TABLE "configuracion_tienda" (
     "url_qr_yape" TEXT,
     "numero_plin" TEXT,
     "url_qr_plin" TEXT,
+    "avisos_activos" BOOLEAN NOT NULL DEFAULT true,
+    "nombre_aviso" TEXT,
+    "correos_aviso" TEXT,
     "actualizado_en" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "configuracion_tienda_pkey" PRIMARY KEY ("id")
@@ -61,6 +65,9 @@ CREATE TABLE "usuarios" (
     "contrasena_hash" TEXT NOT NULL,
     "nombre" TEXT NOT NULL,
     "rol" "rol" NOT NULL DEFAULT 'ADMINISTRADOR',
+    "activo" BOOLEAN NOT NULL DEFAULT true,
+    "version_sesion" INTEGER NOT NULL DEFAULT 0,
+    "ultimo_acceso" TIMESTAMP(3),
     "creado_en" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "actualizado_en" TIMESTAMP(3) NOT NULL,
 
@@ -147,6 +154,8 @@ CREATE TABLE "pedidos" (
     "url_comprobante" TEXT NOT NULL,
     "estado" "estado_pedido" NOT NULL DEFAULT 'PENDIENTE_VERIFICACION',
     "total" DECIMAL(10,2) NOT NULL,
+    "aviso_enviado_en" TIMESTAMP(3),
+    "aviso_error" TEXT,
     "creado_en" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "actualizado_en" TIMESTAMP(3) NOT NULL,
 
@@ -161,6 +170,7 @@ CREATE TABLE "detalle_pedido" (
     "pedido_id" TEXT NOT NULL,
     "producto_id" TEXT,
     "nombre" TEXT NOT NULL,
+    "sku" TEXT,
     "precio" DECIMAL(10,2) NOT NULL,
     "cantidad" INTEGER NOT NULL,
 

@@ -1,7 +1,90 @@
 "use client";
 
 import { useState } from "react";
-import { useAdminAuth } from "@/lib/admin-store";
+import { useAdminAuth, ROLE_LABEL, type AdminUser } from "@/lib/admin-store";
+
+function ProfileForm({ user }: { user: AdminUser }) {
+  const { updateProfile } = useAdminAuth();
+  const [name, setName] = useState(user.name);
+  const [email, setEmail] = useState(user.email);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const emailChanged = email.trim().toLowerCase() !== user.email.toLowerCase();
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    setDone(false);
+    setBusy(true);
+    const res = await updateProfile({
+      name,
+      email,
+      ...(emailChanged ? { currentPassword: password } : {}),
+    });
+    setBusy(false);
+    if (res.ok) {
+      setDone(true);
+      setPassword("");
+    } else {
+      setError(res.error ?? "No se pudieron guardar tus datos.");
+    }
+  }
+
+  const inputClass =
+    "w-full border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-accent";
+  const labelClass =
+    "mb-1 block font-mono text-[11px] uppercase tracking-wider text-text-muted";
+
+  return (
+    <form onSubmit={handleSubmit} className="mt-6 space-y-4 border border-border bg-bg p-4">
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="font-display text-base font-bold">Mis datos</h2>
+        <span className="bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
+          {ROLE_LABEL[user.role]}
+        </span>
+      </div>
+      <div>
+        <label className={labelClass}>Nombre</label>
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} className={inputClass} />
+      </div>
+      <div>
+        <label className={labelClass}>Correo (con él inicias sesión)</label>
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={160} className={inputClass} />
+      </div>
+      {emailChanged && (
+        <div>
+          <label className={labelClass}>Contraseña actual (para cambiar el correo)</label>
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={inputClass}
+          />
+        </div>
+      )}
+      {error && (
+        <p className="text-sm text-red-600" role="alert">
+          {error}
+        </p>
+      )}
+      {done && (
+        <p className="text-sm font-medium text-green-700" role="status">
+          Datos guardados.
+        </p>
+      )}
+      <button
+        type="submit"
+        disabled={busy}
+        className="border border-accent bg-accent px-5 py-2.5 text-sm font-medium text-white transition hover:bg-accent-dark disabled:opacity-60"
+      >
+        {busy ? "Guardando…" : "Guardar datos"}
+      </button>
+    </form>
+  );
+}
 
 export default function AdminAccountPage() {
   const { user, changePassword } = useAdminAuth();
@@ -22,8 +105,8 @@ export default function AdminAccountPage() {
       setError("Completa tu contraseña actual y la nueva.");
       return;
     }
-    if (next.length < 8) {
-      setError("La nueva contraseña debe tener al menos 8 caracteres.");
+    if (next.length < 8 || !/\p{L}/u.test(next) || !/\d/.test(next)) {
+      setError("La nueva contraseña debe tener al menos 8 caracteres, con letras y números.");
       return;
     }
     if (next !== confirm) {
@@ -53,25 +136,14 @@ export default function AdminAccountPage() {
     <div className="max-w-lg">
       <h1 className="font-display text-2xl font-bold">Mi cuenta</h1>
       <p className="mt-1 text-sm text-text-muted">
-        Datos de tu usuario y cambio de contraseña.
+        Tus datos de acceso y cambio de contraseña.
       </p>
 
-      <div className="mt-6 border border-border bg-bg p-4">
-        <dl className="space-y-2 text-sm">
-          <div className="flex justify-between gap-4">
-            <dt className="text-text-muted">Correo</dt>
-            <dd className="select-text font-medium">{user?.email ?? "—"}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-text-muted">Nombre</dt>
-            <dd className="select-text font-medium">{user?.name ?? "—"}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-text-muted">Rol</dt>
-            <dd className="font-medium">{user?.role ?? "—"}</dd>
-          </div>
-        </dl>
-      </div>
+      {user ? (
+        <ProfileForm key={user.id} user={user} />
+      ) : (
+        <p className="mt-6 font-mono text-sm text-text-muted">Cargando…</p>
+      )}
 
       <form
         onSubmit={handleSubmit}
@@ -94,7 +166,7 @@ export default function AdminAccountPage() {
 
         <div>
           <label className="mb-1 block font-mono text-[11px] uppercase tracking-wider text-text-muted">
-            Nueva contraseña (mínimo 8 caracteres)
+            Nueva contraseña (mínimo 8, con letras y números)
           </label>
           <input
             type="password"
@@ -125,7 +197,7 @@ export default function AdminAccountPage() {
         )}
         {done && (
           <p className="text-sm font-medium text-green-700" role="status">
-            Contraseña actualizada. Úsala la próxima vez que inicies sesión.
+            Contraseña actualizada. Las sesiones abiertas en otros equipos se cerraron.
           </p>
         )}
 

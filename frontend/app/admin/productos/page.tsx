@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useAdminProducts } from "@/lib/admin-store";
+import { useAdminProducts, useCategories, type Result } from "@/lib/admin-store";
+import { STOCK_TO_API } from "@/lib/adapters";
+import type { Product } from "@/lib/data";
 import ProductImage from "@/components/ProductImage";
 
 const stockStyles: Record<string, string> = {
@@ -11,15 +13,37 @@ const stockStyles: Record<string, string> = {
   "Bajo pedido": "bg-amber-50 text-amber-700",
 };
 
+const STOCK_OPTIONS: Product["stock"][] = ["En stock", "Bajo pedido", "Agotado"];
+
+const filterClass =
+  "border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-accent";
+
 export default function AdminProductsPage() {
-  const { products, ready, error, deleteProduct } = useAdminProducts();
+  const { products, ready, error, deleteProduct, updateProduct } = useAdminProducts();
+  const categories = useCategories();
   const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("");
+  const [stockFilter, setStockFilter] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const filtered = products.filter(
     (p) =>
-      p.name.toLowerCase().includes(query.toLowerCase()) ||
-      p.sku.toLowerCase().includes(query.toLowerCase())
+      (!category || p.categorySlug === category) &&
+      (!stockFilter || p.stock === stockFilter) &&
+      (p.name.toLowerCase().includes(query.toLowerCase()) ||
+        p.sku.toLowerCase().includes(query.toLowerCase())),
   );
+
+  /** Edición rápida de un solo campo desde la tabla. */
+  async function quickSave(p: Product, field: "price" | "stock", value: string): Promise<Result> {
+    if (!p.id) return { ok: false, error: "Producto no encontrado." };
+    const fd = new FormData();
+    fd.append(field, value);
+    setSaveError("");
+    const res = await updateProduct(p.id, fd);
+    if (!res.ok) setSaveError(`${p.name}: ${res.error}`);
+    return res;
+  }
 
   async function handleDelete(id: string | undefined, name: string) {
     if (!id) return;
@@ -51,12 +75,49 @@ export default function AdminProductsPage() {
         </p>
       )}
 
-      <input
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Buscar por nombre o SKU…"
-        className="mt-5 w-full max-w-sm border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-accent"
-      />
+      <div className="mt-5 flex flex-wrap gap-3">
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Buscar por nombre o SKU…"
+          className={`${filterClass} w-full max-w-sm`}
+        />
+        <select
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+          aria-label="Filtrar por categoría"
+          className={filterClass}
+        >
+          <option value="">Todas las categorías</option>
+          {categories.map((c) => (
+            <option key={c.slug} value={c.slug}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+        <select
+          value={stockFilter}
+          onChange={(e) => setStockFilter(e.target.value)}
+          aria-label="Filtrar por stock"
+          className={filterClass}
+        >
+          <option value="">Todo el stock</option>
+          {STOCK_OPTIONS.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="mt-2 font-mono text-[11px] text-text-muted">
+        Puedes cambiar el precio y el stock directamente en la tabla: se guarda al
+        salir del campo o con Enter.
+      </p>
+      {saveError && (
+        <p className="mt-2 text-sm text-red-600" role="alert">
+          {saveError}
+        </p>
+      )}
 
       <div className="mt-5 overflow-x-auto border border-border bg-bg">
         <table className="w-full text-left text-sm">
@@ -96,15 +157,30 @@ export default function AdminProductsPage() {
                 <td className="select-text px-4 py-3 font-mono text-xs text-text-muted">
                   {p.sku}
                 </td>
-                <td className="select-text px-4 py-3 font-medium text-accent">
-                  S/ {p.price.toFixed(2)}
+                <td className="whitespace-nowrap px-4 py-3 font-medium text-accent">
+                  S/{" "}
+                  {/* la key reinicia el campo cuando cambia el precio guardado */}
+                  <PriceInput
+                    key={`${p.id}-${p.price}`}
+                    product={p}
+                    onSave={(value) => quickSave(p, "price", value)}
+                  />
                 </td>
                 <td className="px-4 py-3">
-                  <span
-                    className={`px-2 py-0.5 text-[11px] font-medium ${stockStyles[p.stock]}`}
+                  <select
+                    value={p.stock}
+                    onChange={(e) =>
+                      void quickSave(p, "stock", STOCK_TO_API[e.target.value as Product["stock"]])
+                    }
+                    aria-label={`Stock de ${p.name}`}
+                    className={`border border-border px-2 py-1 text-[11px] font-medium outline-none focus:border-accent ${stockStyles[p.stock]}`}
                   >
-                    {p.stock}
-                  </span>
+                    {STOCK_OPTIONS.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
@@ -128,5 +204,49 @@ export default function AdminProductsPage() {
         </table>
       </div>
     </div>
+  );
+}
+
+function PriceInput({
+  product,
+  onSave,
+}: {
+  product: Product;
+  onSave: (value: string) => Promise<Result>;
+}) {
+  const [value, setValue] = useState(product.price.toFixed(2));
+  const [busy, setBusy] = useState(false);
+
+  async function commit() {
+    const next = Number(value);
+    if (next === product.price) return;
+    if (!(next > 0)) {
+      setValue(product.price.toFixed(2));
+      return;
+    }
+    setBusy(true);
+    const res = await onSave(value);
+    setBusy(false);
+    if (!res.ok) setValue(product.price.toFixed(2));
+  }
+
+  return (
+    <input
+      type="number"
+      step="0.01"
+      min="0.01"
+      value={value}
+      disabled={busy}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={() => void commit()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") setValue(product.price.toFixed(2));
+      }}
+      // la rueda del ratón no debe cambiar precios sin querer
+      onWheel={(e) => e.currentTarget.blur()}
+      aria-label={`Precio de ${product.name}`}
+      className="w-24 border border-transparent bg-transparent px-1.5 py-1 outline-none hover:border-border focus:border-accent disabled:opacity-50"
+    />
   );
 }

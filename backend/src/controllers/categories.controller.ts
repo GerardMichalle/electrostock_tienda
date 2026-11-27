@@ -20,9 +20,32 @@ export async function listCategories(_req: Request, res: Response) {
 // ---------- Categorías (admin) ----------
 
 const categoryInputSchema = z.object({
-  name: z.string().min(1, "El nombre es obligatorio."),
-  description: z.string().optional(),
+  name: z.string().trim().min(1, "El nombre es obligatorio.").max(80),
+  description: z.string().max(300).optional(),
 });
+
+// Direcciones que ya son páginas de la tienda: una categoría con ese slug
+// quedaría inaccesible.
+const RESERVED_SLUGS = new Set([
+  "admin",
+  "api",
+  "carrito",
+  "politica-de-cookies",
+  "uploads",
+  "icon",
+  "apple-icon",
+  "opengraph-image",
+]);
+
+/** Genera la dirección (slug) y rechaza las vacías o reservadas. */
+function toSlug(name: string, reserved: boolean): string {
+  const slug = slugify(name);
+  if (!slug) throw new HttpError(400, "El nombre debe incluir letras o números.");
+  if (reserved && RESERVED_SLUGS.has(slug)) {
+    throw new HttpError(400, `«${name}» es un nombre reservado de la tienda. Usa otro.`);
+  }
+  return slug;
+}
 
 export async function createCategory(req: Request, res: Response) {
   const parsed = categoryInputSchema.safeParse(req.body);
@@ -30,7 +53,7 @@ export async function createCategory(req: Request, res: Response) {
     throw new HttpError(400, parsed.error.issues[0]?.message ?? "Datos inválidos.");
   }
   const { name, description } = parsed.data;
-  const slug = slugify(name);
+  const slug = toSlug(name, true);
 
   const existing = await prisma.category.findUnique({ where: { slug } });
   if (existing) throw new HttpError(409, "Ya existe una categoría con ese nombre.");
@@ -132,7 +155,8 @@ export async function createSubcategory(req: Request, res: Response) {
   const category = await prisma.category.findUnique({ where: { id: categoryId } });
   if (!category) throw new HttpError(404, "Categoría no encontrada.");
 
-  const slug = slugify(parsed.data.name);
+  // Las subcategorías viven bajo /categoria/…, no chocan con otras páginas
+  const slug = toSlug(parsed.data.name, false);
   const existing = await prisma.subcategory.findUnique({
     where: { categoryId_slug: { categoryId, slug } },
   });

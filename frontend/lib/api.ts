@@ -18,6 +18,13 @@ type ApiFetchOptions = RequestInit & {
   token?: string | null;
 };
 
+let onSessionExpired: (() => void) | null = null;
+
+/** El panel registra aquí qué hacer cuando la API rechaza la sesión. */
+export function setSessionExpiredHandler(handler: () => void) {
+  onSessionExpired = handler;
+}
+
 /**
  * `fetch` a la API que parsea JSON y convierte los errores en `ApiError`
  * con el mensaje en español que devuelve el backend (`{ error: "..." }`).
@@ -46,6 +53,8 @@ export async function apiFetch<T = unknown>(
   const data = text ? safeJson(text) : null;
 
   if (!res.ok) {
+    // Usuario desactivado, eliminado o sesión vencida: de vuelta al login
+    if (res.status === 401 && token) onSessionExpired?.();
     const message =
       (data && typeof data === "object" && "error" in data
         ? String((data as { error: unknown }).error)

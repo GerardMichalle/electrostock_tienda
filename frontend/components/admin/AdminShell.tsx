@@ -3,26 +3,40 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useEffect } from "react";
 import {
   ClipboardList,
   CreditCard,
   LayoutGrid,
   LogOut,
+  Mail,
   Package,
   Store,
   Tags,
   UserCog,
+  Users,
   type LucideIcon,
 } from "lucide-react";
-import { useAdminAuth } from "@/lib/admin-store";
+import { useAdminAuth, useAdminOrders, reloadOrders, ROLE_LABEL } from "@/lib/admin-store";
 import logoMark from "@/src/img/logo-mark.png";
 
-const navItems: { href: string; label: string; Icon: LucideIcon }[] = [
+/** Cada cuánto el panel busca pedidos nuevos. */
+const ORDERS_REFRESH_MS = 60_000;
+
+export const navItems: {
+  href: string;
+  label: string;
+  Icon: LucideIcon;
+  /** solo para el rol ADMIN (la API también lo exige) */
+  adminOnly?: boolean;
+}[] = [
   { href: "/admin", label: "Resumen", Icon: LayoutGrid },
   { href: "/admin/productos", label: "Productos", Icon: Package },
   { href: "/admin/categorias", label: "Categorías", Icon: Tags },
   { href: "/admin/pedidos", label: "Pedidos", Icon: ClipboardList },
-  { href: "/admin/configuracion", label: "Pagos", Icon: CreditCard },
+  { href: "/admin/configuracion", label: "Pagos", Icon: CreditCard, adminOnly: true },
+  { href: "/admin/avisos", label: "Avisos", Icon: Mail, adminOnly: true },
+  { href: "/admin/usuarios", label: "Usuarios", Icon: Users, adminOnly: true },
   { href: "/admin/cuenta", label: "Mi cuenta", Icon: UserCog },
 ];
 
@@ -34,6 +48,32 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   const pathname = usePathname();
   const router = useRouter();
   const { logout, user } = useAdminAuth();
+  const { orders } = useAdminOrders();
+  const pending = orders.filter((o) => o.status === "PENDIENTE_VERIFICACION").length;
+  const visibleItems = navItems.filter((item) => !item.adminOnly || user?.role === "ADMIN");
+
+  // Los pedidos nuevos aparecen solos, sin recargar la página
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") void reloadOrders();
+    };
+    const timer = window.setInterval(refresh, ORDERS_REFRESH_MS);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+
+  const badge = (href: string) =>
+    href === "/admin/pedidos" && pending > 0 ? (
+      <span
+        className="ml-auto bg-amber-500 px-1.5 text-[11px] font-bold leading-5 text-white"
+        title={`${pending} por verificar`}
+      >
+        {pending}
+      </span>
+    ) : null;
 
   function handleLogout() {
     logout();
@@ -66,7 +106,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
         </Link>
 
         <nav className="flex flex-1 flex-col gap-1 p-3">
-          {navItems.map((item) => (
+          {visibleItems.map((item) => (
             <Link
               key={item.href}
               href={item.href}
@@ -79,6 +119,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
             >
               <item.Icon className="h-4 w-4 shrink-0" strokeWidth={1.75} />
               {item.label}
+              {badge(item.href)}
             </Link>
           ))}
         </nav>
@@ -90,6 +131,8 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
               title={user.email}
             >
               {user.email}
+              <br />
+              {ROLE_LABEL[user.role]}
             </p>
           )}
           <button
@@ -127,18 +170,19 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
             </Link>
           </header>
           <nav className="flex items-center gap-1 overflow-x-auto border-b border-border bg-bg px-2 py-2">
-            {navItems.map((item) => (
+            {visibleItems.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
                 aria-current={isActive(pathname, item.href) ? "page" : undefined}
-                className={`shrink-0 border px-3 py-1.5 text-xs font-medium transition ${
+                className={`flex shrink-0 items-center gap-1.5 border px-3 py-1.5 text-xs font-medium transition ${
                   isActive(pathname, item.href)
                     ? "border-accent bg-accent/10 text-accent"
                     : "border-border text-text-muted"
                 }`}
               >
                 {item.label}
+                {badge(item.href)}
               </Link>
             ))}
             <button

@@ -71,8 +71,14 @@ npm run seed
 Esto crea:
 - Las categorías y subcategorías (Sensores, Actuadores, Controladores,
   con sus mismas subcategorías del frontend).
-- Un usuario admin de prueba: **admin@electrostock.pe / admin1234**
-  (cámbialo apenas puedas — ver sección de seguridad más abajo).
+- Un usuario admin. **Con una base en tu PC** y sin `ADMIN_PASSWORD`, es
+  `admin@electrostock.pe / admin1234` (solo para desarrollo). Con una base
+  remota hay que definir `ADMIN_EMAIL` y `ADMIN_PASSWORD`.
+- El seed **nunca cambia la contraseña de un usuario que ya existe**. Para
+  recuperar el acceso: `RESET_ADMIN_PASSWORD=true` junto con `ADMIN_EMAIL` y
+  `ADMIN_PASSWORD`.
+- El seed completo (con productos de ejemplo) se niega a correr en una base
+  remota, salvo con `SEED_ALLOW_REMOTE=true`.
 - **14 productos de ejemplo** (los mismos del frontend). Si la carpeta
   `frontend/` está al lado, el seed copia sus fotos de demo a
   `uploads/products/`; si no, usa un placeholder.
@@ -89,11 +95,41 @@ curl http://localhost:4000/health
 curl http://localhost:4000/api/categories
 curl http://localhost:4000/api/products
 
-# login (devuelve un token)
+# login (devuelve un token) — usuario de desarrollo local
 curl -X POST http://localhost:4000/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"admin@electrostock.pe","password":"admin1234"}'
 ```
+
+## Roles del panel
+
+| | Administrador (`ADMIN`) | Personal (`STAFF`) |
+|---|---|---|
+| Productos y categorías | ✅ | ✅ |
+| Ver pedidos, cambiar estado, reenviar aviso | ✅ | ✅ |
+| Borrar pedidos | ✅ | — |
+| Datos de pago (Yape / Plin) | ✅ | — |
+| Avisos por correo | ✅ | — |
+| Usuarios del panel | ✅ | — |
+
+La API consulta el usuario en cada petición: al desactivarlo, eliminarlo,
+cambiarle el rol o la contraseña, sus sesiones dejan de servir al instante.
+Siempre queda al menos un administrador activo.
+
+## Avisos de pedidos por correo (Resend)
+
+1. Crea una cuenta en [resend.com](https://resend.com) y una API key.
+2. Configura `RESEND_API_KEY` en las variables del backend (nunca en git).
+3. **Sin dominio verificado**, Resend solo entrega al correo con el que se
+   creó la cuenta. Para ese caso, la cuenta debe crearse con el correo que
+   recibirá los avisos y `EMAIL_FROM` queda en `onboarding@resend.dev`.
+   Para enviar a otros correos hay que verificar un dominio y usarlo en
+   `EMAIL_FROM`.
+4. En el panel, sección **Avisos**: nombre para el saludo, correos de destino y
+   botón de prueba.
+
+El correo sale en segundo plano: si falla, el pedido se guarda igual, el error
+queda visible en el pedido y se puede reenviar.
 
 ## 7. Verificar que TypeScript compila
 
@@ -112,7 +148,9 @@ Debe terminar sin errores y crear la carpeta `dist/`.
 | GET | `/api/categories` | Lista categorías con sus subcategorías |
 | GET | `/api/products` | Lista productos (filtros: `?category=`, `?subcategory=`, `?search=`, `?page=`, `?pageSize=`) |
 | GET | `/api/products/:slug` | Detalle de un producto |
-| POST | `/api/orders` | Crear un pedido (multipart/form-data, con `receipt` = imagen del comprobante e `items` = JSON string) |
+| POST | `/api/orders` | Crear un pedido (multipart/form-data, con `receipt` = imagen del comprobante e `items` = JSON string). Máximo 10 por IP cada 15 min |
+| GET | `/api/orders/public/:id/pdf?t=` | Boleta del cliente, con el enlace firmado que devuelve la creación del pedido |
+| GET | `/api/settings` | Datos de pago visibles en el checkout |
 | POST | `/api/auth/login` | Login (`{ email, password }`) → devuelve `{ token, user }` |
 
 ### Admin (requieren header `Authorization: Bearer <token>`)
@@ -132,19 +170,26 @@ Debe terminar sin errores y crear la carpeta `dist/`.
 | DELETE | `/api/products/images/:imageId` | Quitar una foto puntual |
 | GET | `/api/orders` | Listar pedidos (filtro `?status=`) |
 | PATCH | `/api/orders/:id/status` | Cambiar estado del pedido |
+| POST | `/api/orders/:id/notify` | Reenviar el correo de aviso |
+| PATCH | `/api/products/:id/images/order` | Ordenar fotos (`{ imageIds }`, la primera es la principal) |
+| PATCH | `/api/auth/me`, `/api/auth/password` | Mi cuenta |
+| GET/POST/PATCH/DELETE | `/api/users` | Usuarios del panel (solo `ADMIN`) |
+| GET/PATCH | `/api/notifications` | Avisos por correo (solo `ADMIN`) |
+| POST | `/api/notifications/test` | Correo de prueba (solo `ADMIN`) |
 
 ## Seguridad — antes de mostrárselo al cliente
 
-1. **Cambia la contraseña del admin de seed.** Genera un hash:
-   ```bash
-   node -e "console.log(require('bcryptjs').hashSync(process.argv[1], 10))" "TU-NUEVA-CLAVE"
-   ```
-   Luego pégalo en el campo `passwordHash` del usuario en Prisma Studio
-   (`npx prisma studio`).
+1. **Si existe la cuenta `admin@electrostock.pe / admin1234` fuera de tu PC,
+   cambia su contraseña y su correo** desde el panel, sección **Mi cuenta**.
 2. Nunca subas tu archivo `.env` real a GitHub (ya está en `.gitignore`).
 3. En producción, `CORS_ORIGIN` debe apuntar solo a tu dominio real, no
    quedar abierto a cualquier origen. Y `NODE_ENV=production`.
-4. El login ya tiene rate-limit (10 intentos por IP cada 15 min).
+4. `JWT_SECRET`: larga, aleatoria y distinta en local y en producción.
+5. Configura las variables `CLOUDINARY_*`: sin ellas las imágenes se guardan en
+   el disco del servidor, que en muchas plataformas se borra en cada despliegue.
+6. Usa una base de datos distinta para desarrollo y para producción.
+7. Límites activos: 10 intentos fallidos de login y 10 pedidos por IP cada
+   15 min. Viven en memoria (una sola instancia).
 
 ## Notas importantes para conectar el frontend
 
@@ -201,6 +246,11 @@ Al hacer esa conexión, tener en cuenta:
 > algo no compila.
 
 ## Despliegue
+
+`npm start` aplica las migraciones pendientes (`prisma migrate deploy`) y luego
+arranca la API. Si en tu plataforma el comando de arranque es otro (por
+ejemplo `node dist/server.js`), cámbialo a `npm start`. Si la migración falla,
+la API no arranca; revisa que `DATABASE_URL` sea la conexión directa.
 
 Esta API es un servidor persistente (usa Express escuchando en un puerto),
 así que **no se despliega como funciones serverless de Vercel** igual que

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "prisma generate && tsc -p tsconfig.json",
-    "start": "node dist/server.js",
+    "start": "prisma migrate deploy && node dist/server.js",
     "postinstall": "prisma generate",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
@@ -40,6 +40,9 @@
   },
   "devDependencies": {
     "ts-node-dev": "^2.0.0"
+  },
+  "overrides": {
+    "qs": "^6.16.2"
   },
   "prisma": {
     "seed": "ts-node --transpile-only prisma/seed.ts"

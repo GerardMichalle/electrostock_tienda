@@ -4,9 +4,18 @@ import type { Order, OrderItem } from "@prisma/client";
 
 type OrderWithItems = Order & { items: OrderItem[] };
 
-const PAYMENT_LABEL: Record<string, string> = {
+export const PAYMENT_LABEL: Record<string, string> = {
   YAPE: "Yape",
   PLIN: "Plin",
+};
+
+// La boleta la recibe el cliente: debe verse si el pago ya fue verificado.
+const STATUS_LABEL: Record<string, string> = {
+  PENDIENTE_VERIFICACION: "Pago pendiente de verificación",
+  PAGO_VERIFICADO: "Pago verificado",
+  RECHAZADO: "Pago rechazado",
+  ENVIADO: "Enviado",
+  ENTREGADO: "Entregado",
 };
 
 const INK = "#0f172a";
@@ -20,7 +29,7 @@ const ACCENT = "#1554b3";
 const LOGO_PATH = path.join(__dirname, "..", "..", "assets", "brand", "logo-full.png");
 const LOGO_ASPECT = 579 / 1170; // alto / ancho del PNG original
 
-function formatDate(date: Date): string {
+export function formatDate(date: Date): string {
   // Zona horaria fija de Perú para que la boleta coincida con lo que ve el
   // admin en la tarjeta, sin importar dónde esté desplegado el servidor.
   return new Intl.DateTimeFormat("es-PE", {
@@ -33,8 +42,20 @@ function formatDate(date: Date): string {
   }).format(date);
 }
 
-function money(value: unknown): string {
+export function money(value: unknown): string {
   return `S/ ${Number(value).toFixed(2)}`;
+}
+
+/** La boleta completa en memoria (para adjuntarla en un correo). */
+export function orderPdfBuffer(order: OrderWithItems): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = buildOrderPdf(order);
+    const chunks: Buffer[] = [];
+    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+    doc.end();
+  });
 }
 
 /**
@@ -122,6 +143,8 @@ export function buildOrderPdf(order: OrderWithItems): PDFKit.PDFDocument {
     .lineWidth(1.75)
     .strokeColor(ACCENT)
     .stroke();
+  // El encabezado dejó el cursor a la derecha: volver al margen izquierdo
+  doc.x = left;
   doc.moveDown(0.7);
 
   // ---- Datos de entrega --------------------------------------------------
@@ -134,6 +157,7 @@ export function buildOrderPdf(order: OrderWithItems): PDFKit.PDFDocument {
   // ---- Pago -------------------------------------------------------------
   sectionTitle("Pago");
   field("Método", PAYMENT_LABEL[order.paymentMethod] ?? order.paymentMethod);
+  field("Estado", STATUS_LABEL[order.status] ?? order.status);
 
   // ---- Productos -------------------------------------------------------
   sectionTitle("Productos");
@@ -157,7 +181,8 @@ export function buildOrderPdf(order: OrderWithItems): PDFKit.PDFDocument {
 
   doc.font("Helvetica").fontSize(10).fillColor(INK);
   for (const item of order.items) {
-    const rowH = doc.heightOfString(item.name, { width: COL.name.w }) + 6;
+    const label = item.sku ? `${item.name}\nSKU ${item.sku}` : item.name;
+    const rowH = doc.heightOfString(label, { width: COL.name.w }) + 6;
 
     if (doc.y + rowH > bottom) {
       doc.addPage();
@@ -168,7 +193,7 @@ export function buildOrderPdf(order: OrderWithItems): PDFKit.PDFDocument {
 
     const y = doc.y;
     const lineTotal = Number(item.price) * item.qty;
-    doc.text(item.name, COL.name.x, y, { width: COL.name.w });
+    doc.text(label, COL.name.x, y, { width: COL.name.w });
     doc.text(String(item.qty), COL.qty.x, y, { width: COL.qty.w, align: "right" });
     doc.text(money(item.price), COL.unit.x, y, {
       width: COL.unit.w,
@@ -199,7 +224,7 @@ export function buildOrderPdf(order: OrderWithItems): PDFKit.PDFDocument {
     .fontSize(8)
     .fillColor(MUTED)
     .text(
-      "Documento generado automáticamente por el panel de AMYTRONICS.",
+      "Constancia de pedido generada automáticamente por AMYTRONICS. No es un comprobante de pago electrónico (SUNAT).",
       left,
       doc.y,
       { width: right - left },

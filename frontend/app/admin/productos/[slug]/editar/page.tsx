@@ -7,8 +7,15 @@ import ProductForm from "@/components/admin/ProductForm";
 export default function EditProductPage() {
   const router = useRouter();
   const params = useParams<{ slug: string }>();
-  const { products, ready, error, updateProduct, deleteProduct, deleteProductImage } =
-    useAdminProducts();
+  const {
+    products,
+    ready,
+    error,
+    updateProduct,
+    deleteProduct,
+    deleteProductImage,
+    reorderImages,
+  } = useAdminProducts();
 
   const product = products.find((p) => p.slug === params.slug);
 
@@ -62,6 +69,7 @@ export default function EditProductPage() {
           onSubmit={handleSubmit}
           onDelete={handleDelete}
           onDeleteImage={deleteProductImage}
+          onReorderImages={(ids) => reorderImages(product.id!, ids)}
         />
       </div>
     </div>
