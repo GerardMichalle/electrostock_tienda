@@ -4,7 +4,12 @@
 const DEFAULT_ENDPOINT = "https://api.resend.com/emails";
 const DEFAULT_FROM = "AMYTRONICS <onboarding@resend.dev>";
 
-export type Attachment = { filename: string; content: Buffer };
+export type Attachment = {
+  filename: string;
+  content: Buffer;
+  /** Imagen incrustada: el HTML la muestra con src="cid:<contentId>". */
+  contentId?: string;
+};
 
 export type Mail = {
   to: string[];
@@ -39,6 +44,7 @@ export async function sendMail(mail: Mail): Promise<SendResult> {
     attachments: mail.attachments?.map((a) => ({
       filename: a.filename,
       content: a.content.toString("base64"),
+      ...(a.contentId ? { content_id: a.contentId } : {}),
     })),
   });
 

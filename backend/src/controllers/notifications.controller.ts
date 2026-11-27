@@ -5,8 +5,13 @@ import { prisma } from "../lib/prisma";
 import { HttpError } from "../lib/errors";
 import { emailSchema } from "../lib/password";
 import { mailerConfigured, mailerFrom, sendMail } from "../lib/mailer";
-import { MAX_RECIPIENTS, resolveRecipients, splitEmails } from "../lib/order-notification";
-import { escapeHtml } from "../utils/order-email";
+import {
+  MAX_RECIPIENTS,
+  panelUrl,
+  resolveRecipients,
+  splitEmails,
+} from "../lib/order-notification";
+import { brandImages, emailFrame, escapeHtml } from "../utils/email-layout";
 
 const SETTINGS_ID = "main";
 
@@ -69,8 +74,17 @@ export async function sendTestNotification(_req: Request, res: Response) {
   const result = await sendMail({
     to: config.recipients,
     subject: "Prueba de avisos · AMYTRONICS",
-    html: `<p><b>${escapeHtml(greeting)}</b></p><p>${message}</p>`,
+    html: emailFrame({
+      title: "Avisos activados",
+      subtitle: "Correo de prueba de tu tienda",
+      preheader: message,
+      siteUrl: panelUrl(),
+      body:
+        `<p style="margin:0 0 8px;font-size:21px;font-weight:800;color:#0f172a;">${escapeHtml(greeting)}</p>` +
+        `<p style="margin:0;font-size:14.5px;color:#475569;line-height:1.6;">${message}</p>`,
+    }),
     text: `${greeting}\n\n${message}`,
+    attachments: brandImages(),
   });
   // 400: es un problema de configuración y el mensaje dice cuál.
   if (!result.ok) throw new HttpError(400, result.error);

@@ -10,7 +10,7 @@ export const PAYMENT_LABEL: Record<string, string> = {
 };
 
 // La boleta la recibe el cliente: debe verse si el pago ya fue verificado.
-const STATUS_LABEL: Record<string, string> = {
+export const STATUS_LABEL: Record<string, string> = {
   PENDIENTE_VERIFICACION: "Pago pendiente de verificación",
   PAGO_VERIFICADO: "Pago verificado",
   RECHAZADO: "Pago rechazado",

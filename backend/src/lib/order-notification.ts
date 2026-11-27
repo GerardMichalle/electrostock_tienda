@@ -4,6 +4,7 @@ import { prisma } from "./prisma";
 import { sendMail, type Attachment, type SendResult } from "./mailer";
 import { emailSchema } from "./password";
 import { buildOrderEmail } from "../utils/order-email";
+import { brandImages } from "../utils/email-layout";
 import { orderPdfBuffer } from "../utils/order-pdf";
 
 export const MAX_RECIPIENTS = 5;
@@ -44,11 +45,22 @@ export async function notifyOrder(
   options: { automatic: boolean; receipt?: Attachment },
 ): Promise<SendResult> {
   try {
-    const [order, settings] = await Promise.all([
-      prisma.order.findUnique({ where: { id: orderId }, include: { items: true } }),
+    const [found, settings] = await Promise.all([
+      prisma.order.findUnique({
+        where: { id: orderId },
+        include: { items: { include: { product: { select: { sku: true } } } } },
+      }),
       prisma.storeSettings.findUnique({ where: { id: "main" } }),
     ]);
-    if (!order) return { ok: false, error: "Pedido no encontrado." };
+    if (!found) return { ok: false, error: "Pedido no encontrado." };
+    // Pedidos antiguos no guardaron el SKU: se toma el actual del producto
+    const order = {
+      ...found,
+      items: found.items.map(({ product, ...item }) => ({
+        ...item,
+        sku: item.sku ?? product?.sku ?? null,
+      })),
+    };
     if (options.automatic && settings?.notifyEnabled === false) {
       return { ok: false, error: "Los avisos están desactivados." };
     }
@@ -67,6 +79,7 @@ export async function notifyOrder(
         { filename: `boleta-${order.orderNumber}.pdf`, content: await orderPdfBuffer(order) },
       ];
       if (options.receipt) attachments.push(options.receipt);
+      attachments.push(...brandImages()); // logo y adornos incrustados en el HTML
       result = await sendMail({
         to,
         ...mail,
