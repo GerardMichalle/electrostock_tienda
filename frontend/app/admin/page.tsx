@@ -3,9 +3,11 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
+  stockLevel,
   useProducts,
   useCategories,
   useAdminOrders,
+  useInventory,
   type AdminOrder,
 } from "@/lib/admin-store";
 
@@ -39,6 +41,62 @@ function salesSummary(orders: AdminOrder[], today: string) {
     all: { count: sold.length, total: total(sold) },
     top: [...units].sort((a, b) => b[1] - a[1]).slice(0, 5),
   };
+}
+
+/** Productos agotados o en su stock mínimo, lo más urgente primero. */
+function StockAlerts() {
+  const { items, defaultMinStock, ready } = useInventory();
+  if (!ready) return null;
+  const alerts = items
+    .map((item) => ({ item, level: stockLevel(item, defaultMinStock) }))
+    .filter(({ level }) => level === "agotado" || level === "bajo")
+    .sort((a, b) => (a.item.stockQty ?? 0) - (b.item.stockQty ?? 0));
+  const tracked = items.some((i) => i.stockQty !== null);
+
+  return (
+    <div
+      className={`mt-4 border bg-bg p-4 ${alerts.length ? "border-red-200" : "border-border"}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="font-mono text-[11px] uppercase tracking-wider text-text-muted">
+          Por reponer {alerts.length > 0 && `(${alerts.length})`}
+        </p>
+        <Link
+          href="/admin/inventario?filtro=alertas"
+          className="text-xs font-medium text-accent hover:underline"
+        >
+          Ver inventario →
+        </Link>
+      </div>
+      {alerts.length === 0 ? (
+        <p className="mt-2 text-sm text-text-muted">
+          {tracked
+            ? "Todo con stock suficiente."
+            : "Registra las unidades de tus productos (en su ficha o en Inventario) para que el panel te avise antes de que se agoten."}
+        </p>
+      ) : (
+        <ul className="mt-2 divide-y divide-border text-sm">
+          {alerts.slice(0, 5).map(({ item, level }) => (
+            <li key={item.id} className="flex items-center justify-between gap-3 py-2">
+              <span className="min-w-0 truncate">
+                {item.name}{" "}
+                <span className="font-mono text-[11px] text-text-muted">· {item.sku}</span>
+              </span>
+              <span
+                className={`shrink-0 px-2 py-0.5 text-[11px] font-medium ${
+                  level === "agotado" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"
+                }`}
+              >
+                {level === "agotado"
+                  ? "Agotado"
+                  : `Quedan ${item.stockQty} (mín. ${item.minStock ?? defaultMinStock})`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export default function AdminDashboard() {
@@ -84,6 +142,8 @@ export default function AdminDashboard() {
           </div>
         ))}
       </div>
+
+      <StockAlerts />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <div className="border border-border bg-bg p-4">

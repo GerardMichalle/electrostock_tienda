@@ -50,49 +50,53 @@ enum OrderStatus {
 /// Ajustes editables de la tienda (una sola fila, id = "main").
 /// Hoy: datos de pago que el cliente cambia desde el panel sin tocar código.
 model StoreSettings {
-  id           String   @id @default("main")
-  businessName String?  @map("nombre_negocio") // nombre del titular que se muestra al pagar (empresa)
-  yapeNumber   String?  @map("numero_yape")
-  yapeQrUrl    String?  @map("url_qr_yape")
-  plinNumber   String?  @map("numero_plin")
-  plinQrUrl    String?  @map("url_qr_plin")
+  id                 String   @id @default("main")
+  businessName       String?  @map("nombre_negocio") // nombre del titular que se muestra al pagar (empresa)
+  yapeNumber         String?  @map("numero_yape")
+  yapeQrUrl          String?  @map("url_qr_yape")
+  plinNumber         String?  @map("numero_plin")
+  plinQrUrl          String?  @map("url_qr_plin")
   // Avisos de pedidos nuevos por correo. Son PRIVADOS: GET /api/settings es
   // público y no debe devolverlos (se leen en /api/notifications).
-  notifyEnabled Boolean @default(true) @map("avisos_activos")
-  notifyName    String? @map("nombre_aviso") // "Hola <nombre>, tienes un pedido…"
-  notifyEmails  String? @map("correos_aviso") // separados por coma
-  updatedAt    DateTime @updatedAt @map("actualizado_en")
+  notifyEnabled      Boolean  @default(true) @map("avisos_activos")
+  notifyName         String?  @map("nombre_aviso") // "Hola <nombre>, tienes un pedido…"
+  notifyEmails       String?  @map("correos_aviso") // separados por coma
+  // Inventario: stock mínimo para productos sin uno propio, y si el correo del
+  // pedido avisa de los productos que quedaron con stock bajo.
+  defaultMinStock    Int      @default(5) @map("stock_minimo_general")
+  stockAlertsEnabled Boolean  @default(true) @map("alertas_stock")
+  updatedAt          DateTime @updatedAt @map("actualizado_en")
 
   @@map("configuracion_tienda")
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique @map("correo")
-  passwordHash String   @map("contrasena_hash")
-  name         String   @map("nombre")
-  role         Role     @default(ADMIN) @map("rol")
-  active       Boolean  @default(true) @map("activo")
+  id           String    @id @default(cuid())
+  email        String    @unique @map("correo")
+  passwordHash String    @map("contrasena_hash")
+  name         String    @map("nombre")
+  role         Role      @default(ADMIN) @map("rol")
+  active       Boolean   @default(true) @map("activo")
   // Se incrementa al cambiar contraseña, rol o desactivar: invalida al instante
   // todas las sesiones (tokens) emitidas antes.
-  tokenVersion Int      @default(0) @map("version_sesion")
+  tokenVersion Int       @default(0) @map("version_sesion")
   lastLoginAt  DateTime? @map("ultimo_acceso")
-  createdAt    DateTime @default(now()) @map("creado_en")
-  updatedAt    DateTime @updatedAt @map("actualizado_en")
+  createdAt    DateTime  @default(now()) @map("creado_en")
+  updatedAt    DateTime  @updatedAt @map("actualizado_en")
 
   @@map("usuarios")
 }
 
 model Category {
-  id            String         @id @default(cuid())
-  slug          String         @unique
-  name          String         @map("nombre")
-  description   String?        @map("descripcion")
-  order         Int            @default(0) @map("orden")
+  id            String        @id @default(cuid())
+  slug          String        @unique
+  name          String        @map("nombre")
+  description   String?       @map("descripcion")
+  order         Int           @default(0) @map("orden")
   subcategories Subcategory[]
   products      Product[]
-  createdAt     DateTime       @default(now()) @map("creado_en")
-  updatedAt     DateTime       @updatedAt @map("actualizado_en")
+  createdAt     DateTime      @default(now()) @map("creado_en")
+  updatedAt     DateTime      @updatedAt @map("actualizado_en")
 
   @@map("categorias")
 }
@@ -113,34 +117,90 @@ model Subcategory {
 }
 
 model Product {
-  id             String        @id @default(cuid())
-  slug           String        @unique
-  sku            String        @unique
-  name           String        @map("nombre")
-  price          Decimal       @map("precio") @db.Decimal(10, 2)
+  id             String              @id @default(cuid())
+  slug           String              @unique
+  sku            String              @unique
+  name           String              @map("nombre")
+  price          Decimal             @map("precio") @db.Decimal(10, 2)
   // Precio anterior (tachado). Si está y es mayor que `price`, el producto
   // se muestra "en oferta" y entra en la sección Ofertas de la home.
-  compareAtPrice Decimal?      @map("precio_anterior") @db.Decimal(10, 2)
-  stock          StockStatus   @default(EN_STOCK) @map("estado_stock")
-  spec           String?       @map("especificacion")
-  description    String?       @map("descripcion")
+  compareAtPrice Decimal?            @map("precio_anterior") @db.Decimal(10, 2)
+  // Fin de la oferta: al pasar, el precio vuelve a `compareAtPrice` (lib/offers.ts)
+  offerEndsAt    DateTime?           @map("oferta_hasta")
+  stock          StockStatus         @default(EN_STOCK) @map("estado_stock")
+  // Unidades disponibles. null = sin control de cantidad (se usa solo `stock`).
+  // Con cantidad, cada venta descuenta y en 0 el producto pasa a AGOTADO.
+  stockQty       Int?                @map("cantidad_stock")
+  minStock       Int?                @map("stock_minimo") // null = el general de la tienda
+  // PRIVADO (solo ADMIN): nunca sale en la API pública
+  costPrice      Decimal?            @map("precio_costo") @db.Decimal(10, 2)
+  supplier       Supplier?           @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  supplierId     String?             @map("proveedor_id")
+  movements      InventoryMovement[]
+  spec           String?             @map("especificacion")
+  description    String?             @map("descripcion")
   // Ficha ampliada opcional (INFO / VENTAJAS / BENEFICIOS / APLICACIONES /
   // ESPECIFICACIONES TÉCNICAS). Forma validada en products.controller.ts.
   // Si es null, la página del producto usa el diseño simple.
-  details        Json?         @map("detalles")
-  videoUrl       String?       @map("url_video")
-  category       Category      @relation(fields: [categoryId], references: [id])
-  categoryId     String        @map("categoria_id")
-  subcategory    Subcategory   @relation(fields: [subcategoryId], references: [id])
-  subcategoryId  String        @map("subcategoria_id")
+  details        Json?               @map("detalles")
+  videoUrl       String?             @map("url_video")
+  category       Category            @relation(fields: [categoryId], references: [id])
+  categoryId     String              @map("categoria_id")
+  subcategory    Subcategory         @relation(fields: [subcategoryId], references: [id])
+  subcategoryId  String              @map("subcategoria_id")
   images         ProductImage[]
   orderItems     OrderItem[]
-  createdAt      DateTime      @default(now()) @map("creado_en")
-  updatedAt      DateTime      @updatedAt @map("actualizado_en")
+  createdAt      DateTime            @default(now()) @map("creado_en")
+  updatedAt      DateTime            @updatedAt @map("actualizado_en")
 
   @@index([categoryId])
   @@index([subcategoryId])
+  @@index([supplierId])
   @@map("productos")
+}
+
+model Supplier {
+  id          String    @id @default(cuid())
+  name        String    @map("nombre")
+  contactName String?   @map("contacto")
+  phone       String?   @map("telefono")
+  email       String?   @map("correo")
+  notes       String?   @map("notas")
+  products    Product[]
+  createdAt   DateTime  @default(now()) @map("creado_en")
+  updatedAt   DateTime  @updatedAt @map("actualizado_en")
+
+  @@map("proveedores")
+}
+
+enum MovementType {
+  ENTRADA // compra o reposición
+  VENTA // pedido de la tienda
+  DEVOLUCION // pedido rechazado o eliminado: las unidades vuelven
+  AJUSTE // conteo físico, merma o corrección
+
+  @@map("tipo_movimiento")
+}
+
+/// Historial de inventario: cada cambio de cantidad deja una fila.
+model InventoryMovement {
+  id          String       @id @default(cuid())
+  product     Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId   String       @map("producto_id")
+  type        MovementType @map("tipo")
+  quantity    Int          @map("cantidad") // + entra, - sale
+  stockAfter  Int          @map("stock_resultante")
+  note        String?      @map("nota")
+  // Sin relación a propósito: el movimiento se conserva aunque se borre el pedido
+  orderId     String?      @map("pedido_id")
+  orderNumber String?      @map("numero_pedido")
+  userName    String?      @map("usuario")
+  createdAt   DateTime     @default(now()) @map("creado_en")
+
+  @@index([productId, createdAt])
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("movimientos_inventario")
 }
 
 model ProductImage {
@@ -155,39 +215,59 @@ model ProductImage {
 }
 
 model Order {
-  id            String        @id @default(cuid())
-  orderNumber   String        @unique @map("numero_pedido")
-  customerName  String        @map("nombre_cliente")
-  customerPhone String        @map("telefono_cliente")
-  address       String        @map("direccion")
-  district      String?       @map("distrito")
-  paymentMethod PaymentMethod @map("metodo_pago")
-  receiptUrl    String        @map("url_comprobante")
-  status        OrderStatus   @default(PENDIENTE_VERIFICACION) @map("estado")
-  total         Decimal       @db.Decimal(10, 2)
+  id            String              @id @default(cuid())
+  orderNumber   String              @unique @map("numero_pedido")
+  customerName  String              @map("nombre_cliente")
+  customerPhone String              @map("telefono_cliente")
+  address       String              @map("direccion")
+  district      String?             @map("distrito")
+  paymentMethod PaymentMethod       @map("metodo_pago")
+  receiptUrl    String              @map("url_comprobante")
+  status        OrderStatus         @default(PENDIENTE_VERIFICACION) @map("estado")
+  total         Decimal             @db.Decimal(10, 2)
   // Estado del aviso por correo al dueño (para verlo y reenviarlo en el panel)
-  notifiedAt    DateTime?     @map("aviso_enviado_en")
-  notifyError   String?       @map("aviso_error")
+  notifiedAt    DateTime?           @map("aviso_enviado_en")
+  notifyError   String?             @map("aviso_error")
+  // Nota interna del equipo: agencia, código de envío, observaciones
+  internalNote  String?             @map("nota_interna")
   items         OrderItem[]
-  createdAt     DateTime      @default(now()) @map("creado_en")
-  updatedAt     DateTime      @updatedAt @map("actualizado_en")
+  statusChanges OrderStatusChange[]
+  createdAt     DateTime            @default(now()) @map("creado_en")
+  updatedAt     DateTime            @updatedAt @map("actualizado_en")
 
+  @@index([createdAt]) // reportes por fecha
   @@map("pedidos")
 }
 
+/// Quién cambió el estado de un pedido y cuándo.
+model OrderStatusChange {
+  id        String      @id @default(cuid())
+  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   String      @map("pedido_id")
+  status    OrderStatus @map("estado")
+  userName  String?     @map("usuario")
+  createdAt DateTime    @default(now()) @map("creado_en")
+
+  @@index([orderId])
+  @@map("historial_estado_pedido")
+}
+
 model OrderItem {
-  id        String  @id @default(cuid())
-  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  orderId   String  @map("pedido_id")
+  id        String   @id @default(cuid())
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   String   @map("pedido_id")
   // Relación opcional: si el producto se elimina del catálogo, este ítem
   // conserva su copia de nombre/precio/cantidad y `productId` queda en null
   // (onDelete: SetNull). Así el historial de pedidos nunca se rompe.
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
   productId String?  @map("producto_id")
   name      String   @map("nombre")
-  sku       String?  // copia del SKU al momento de la compra (null en pedidos antiguos)
+  sku       String? // copia del SKU al momento de la compra (null en pedidos antiguos)
   price     Decimal  @map("precio") @db.Decimal(10, 2)
+  // Copia del costo al vender (para la ganancia). PRIVADO: solo ADMIN.
+  costPrice Decimal? @map("precio_costo") @db.Decimal(10, 2)
   qty       Int      @map("cantidad")
 
+  @@index([productId])
   @@map("detalle_pedido")
 }

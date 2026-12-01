@@ -1,6 +1,7 @@
-// Llamadas del panel exclusivas del rol ADMIN: equipo y avisos por correo.
+// Llamadas directas del panel (sin caché compartida): equipo, alertas,
+// proveedores, ofertas, movimientos de inventario y reportes.
 import { apiFetch, ApiError } from "@/lib/api";
-import { readToken, type AdminRole, type Result } from "@/lib/admin-store";
+import { readToken, refreshCatalog, type AdminRole, type Result } from "@/lib/admin-store";
 
 export type TeamUser = {
   id: string;
@@ -20,6 +21,8 @@ export type NotificationConfig = {
   recipients: string[];
   mailerConfigured: boolean;
   from: string;
+  defaultMinStock: number;
+  stockAlertsEnabled: boolean;
 };
 
 export const errorText = (e: unknown, fallback: string) =>
@@ -74,10 +77,130 @@ export const saveNotificationConfig = (data: {
   notifyEnabled: boolean;
   notifyName: string;
   notifyEmails: string;
+  defaultMinStock: number;
+  stockAlertsEnabled: boolean;
 }) => send<NotificationConfig>("/api/notifications", "PATCH", data);
 
 export const sendTestNotification = () =>
   send<{ ok: true; recipients: string[] }>("/api/notifications/test", "POST");
+
+// ---------- Proveedores ----------
+
+export type Supplier = {
+  id: string;
+  name: string;
+  contactName: string | null;
+  phone: string | null;
+  email: string | null;
+  notes: string | null;
+  _count: { products: number };
+};
+
+export type SupplierInput = {
+  name: string;
+  contactName: string;
+  phone: string;
+  email: string;
+  notes: string;
+};
+
+export const listSuppliers = () => send<Supplier[]>("/api/suppliers", "GET");
+
+export const saveSupplier = (id: string | null, data: SupplierInput) =>
+  attempt(
+    () => send(id ? `/api/suppliers/${id}` : "/api/suppliers", id ? "PATCH" : "POST", data),
+    "No se pudo guardar el proveedor.",
+  );
+
+export const deleteSupplier = (id: string) =>
+  attempt(async () => {
+    await send(`/api/suppliers/${id}`, "DELETE");
+    await refreshCatalog(); // sus productos quedan sin proveedor
+  }, "No se pudo eliminar el proveedor.");
+
+// ---------- Ofertas ----------
+
+export const applyOffer = (productIds: string[], percent: number, endsAt: string | null) =>
+  attempt(async () => {
+    await send("/api/offers/apply", "POST", { productIds, percent, endsAt });
+    await refreshCatalog();
+  }, "No se pudo aplicar la oferta.");
+
+export const endOffer = (productIds: string[]) =>
+  attempt(async () => {
+    await send("/api/offers/end", "POST", { productIds });
+    await refreshCatalog();
+  }, "No se pudo terminar la oferta.");
+
+// ---------- Movimientos de inventario ----------
+
+export type MovementType = "ENTRADA" | "VENTA" | "DEVOLUCION" | "AJUSTE";
+
+export const MOVEMENT_LABEL: Record<MovementType, string> = {
+  ENTRADA: "Entrada",
+  VENTA: "Venta",
+  DEVOLUCION: "Devolución",
+  AJUSTE: "Ajuste",
+};
+
+export type Movement = {
+  id: string;
+  productId: string;
+  type: MovementType;
+  quantity: number;
+  stockAfter: number;
+  note: string | null;
+  orderNumber: string | null;
+  userName: string | null;
+  createdAt: string;
+  product: { name: string; sku: string };
+};
+
+export const listMovements = (productId?: string) =>
+  send<Movement[]>(
+    `/api/inventory/movements?limit=500${productId ? `&productId=${encodeURIComponent(productId)}` : ""}`,
+    "GET",
+  );
+
+// ---------- Reportes (solo ADMIN) ----------
+
+export type SalesTotals = {
+  orders: number;
+  units: number;
+  revenue: number;
+  profit: number;
+  costedRevenue: number;
+  series: { bucket: string; orders: number; revenue: number }[];
+};
+
+export type SalesReport = { unit: "day" | "month"; current: SalesTotals; previous: SalesTotals };
+
+export type ProductReportRow = {
+  id: string;
+  name: string;
+  sku: string;
+  price: string;
+  costPrice: string | null;
+  stock: "EN_STOCK" | "AGOTADO" | "BAJO_PEDIDO";
+  stockQty: number | null;
+  createdAt: string;
+  units: number;
+  revenue: number;
+  profit: number;
+  missingCost: boolean;
+  lastSaleAt: string | null;
+};
+
+export type DateRange = { from: string; to: string };
+
+export const getSalesReport = (range: DateRange, compare: DateRange) =>
+  send<SalesReport>(
+    `/api/reports/sales?from=${range.from}&to=${range.to}&cfrom=${compare.from}&cto=${compare.to}`,
+    "GET",
+  );
+
+export const getProductsReport = (range: DateRange) =>
+  send<ProductReportRow[]>(`/api/reports/products?from=${range.from}&to=${range.to}`, "GET");
 
 /** Contraseña aleatoria fácil de dictar (sin 0/O ni 1/l/I). */
 export function generatePassword(): string {

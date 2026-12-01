@@ -1,8 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useAdminProducts, useCategories, type Result } from "@/lib/admin-store";
+import {
+  stockLevel,
+  useAdminProducts,
+  useCategories,
+  useInventory,
+  type Result,
+} from "@/lib/admin-store";
 import { STOCK_TO_API } from "@/lib/adapters";
 import type { Product } from "@/lib/data";
 import ProductImage from "@/components/ProductImage";
@@ -21,6 +27,8 @@ const filterClass =
 export default function AdminProductsPage() {
   const { products, ready, error, deleteProduct, updateProduct } = useAdminProducts();
   const categories = useCategories();
+  const { items, defaultMinStock } = useInventory();
+  const inventoryById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [stockFilter, setStockFilter] = useState("");
@@ -181,6 +189,7 @@ export default function AdminProductsPage() {
                       </option>
                     ))}
                   </select>
+                  <StockUnits item={p.id ? inventoryById.get(p.id) : undefined} defaultMin={defaultMinStock} />
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
@@ -204,6 +213,25 @@ export default function AdminProductsPage() {
         </table>
       </div>
     </div>
+  );
+}
+
+/** Unidades del producto (si lleva control), en rojo/ámbar cuando falta stock. */
+function StockUnits({
+  item,
+  defaultMin,
+}: {
+  item?: ReturnType<typeof useInventory>["items"][number];
+  defaultMin: number;
+}) {
+  if (!item || item.stockQty === null) return null;
+  const level = stockLevel(item, defaultMin);
+  const color =
+    level === "agotado" ? "text-red-700" : level === "bajo" ? "text-amber-700" : "text-text-muted";
+  return (
+    <span className={`mt-1 block font-mono text-[11px] ${color}`}>
+      {item.stockQty} uds.{level === "bajo" && " · stock bajo"}
+    </span>
   );
 }
 

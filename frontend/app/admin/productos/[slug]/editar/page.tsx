@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useParams } from "next/navigation";
-import { useAdminProducts } from "@/lib/admin-store";
+import { useAdminProducts, useInventory } from "@/lib/admin-store";
 import ProductForm from "@/components/admin/ProductForm";
 
 export default function EditProductPage() {
@@ -17,7 +17,10 @@ export default function EditProductPage() {
     reorderImages,
   } = useAdminProducts();
 
+  const inventoryState = useInventory();
+
   const product = products.find((p) => p.slug === params.slug);
+  const inventory = inventoryState.items.find((i) => i.id === product?.id);
 
   async function handleSubmit(formData: FormData) {
     if (!product?.id) return { ok: false, error: "Producto no encontrado." };
@@ -38,12 +41,14 @@ export default function EditProductPage() {
     }
   }
 
-  if (!ready) {
+  // El formulario espera al inventario: si se abriera sin él, guardaría la
+  // cantidad vacía y apagaría el control de stock sin querer.
+  if (!ready || !inventoryState.ready) {
     return <p className="text-sm text-text-muted">Cargando…</p>;
   }
 
-  if (error) {
-    return <p className="text-sm text-red-600">{error}</p>;
+  if (error || inventoryState.error) {
+    return <p className="text-sm text-red-600">{error ?? inventoryState.error}</p>;
   }
 
   if (!product) {
@@ -66,6 +71,7 @@ export default function EditProductPage() {
         <ProductForm
           mode="edit"
           initialProduct={product}
+          inventory={inventory}
           onSubmit={handleSubmit}
           onDelete={handleDelete}
           onDeleteImage={deleteProductImage}

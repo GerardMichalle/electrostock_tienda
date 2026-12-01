@@ -17,6 +17,27 @@ function whatsappUrl(phone: string): string | null {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+type LowStockItem = { name: string; sku: string; stockQty: number; minStock: number };
+
+const lowStockLabel = (p: LowStockItem) =>
+  p.stockQty === 0 ? "AGOTADO" : `quedan ${p.stockQty} (mínimo ${p.minStock})`;
+
+function lowStockBlock(items: LowStockItem[]): string {
+  if (!items.length) return "";
+  const rows = items
+    .map(
+      (p) =>
+        `<tr><td style="padding:6px 0;font-size:13px;color:#7c2d12;"><b style="font-family:'Courier New',Consolas,monospace;">${escapeHtml(p.sku)}</b> · ${escapeHtml(p.name)}</td>` +
+        `<td align="right" style="padding:6px 0 6px 10px;font-size:13px;font-weight:800;color:#b91c1c;white-space:nowrap;">${lowStockLabel(p)}</td></tr>`,
+    )
+    .join("");
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:18px;background:#fff1f2;border:1px solid #fecdd3;border-radius:14px;">
+<tr><td style="padding:14px 16px;">
+<div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#b91c1c;">STOCK BAJO · TOCA REPONER</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:6px;">${rows}</table>
+</td></tr></table>`;
+}
+
 const sectionTitle = (text: string) =>
   `<div style="margin:24px 0 10px;font-size:12px;font-weight:800;letter-spacing:.12em;color:${BRAND_NAVY};text-transform:uppercase;">${text}</div>`;
 
@@ -38,7 +59,13 @@ function productCard(item: OrderItem): string {
 
 export function buildOrderEmail(
   order: OrderWithItems,
-  options: { recipientName?: string | null; panelUrl: string; receiptUrl?: string | null },
+  options: {
+    recipientName?: string | null;
+    panelUrl: string;
+    receiptUrl?: string | null;
+    /** productos del pedido que quedaron en su stock mínimo o menos */
+    lowStock?: LowStockItem[];
+  },
 ): { subject: string; html: string; text: string } {
   const greeting = options.recipientName?.trim()
     ? `Hola ${options.recipientName.trim()},`
@@ -99,6 +126,7 @@ export function buildOrderEmail(
 ${sectionTitle("Productos para preparar")}
 <p style="margin:-4px 0 12px;font-size:12.5px;color:#64748b;line-height:1.5;">Copia el <b>SKU</b> y búscalo en <b>Panel &rarr; Productos</b>.</p>
 ${order.items.map(productCard).join("")}
+${lowStockBlock(options.lowStock ?? [])}
 
 ${sectionTitle("Datos de entrega")}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;">${dataTable}</table>
@@ -129,6 +157,9 @@ ${warning ? `<table role="presentation" width="100%" cellpadding="0" cellspacing
       (i) =>
         `- ${i.sku ? `SKU ${i.sku}` : "Sin SKU"} | ${i.qty} x ${i.name} | ${money(Number(i.price) * i.qty)}`,
     ),
+    ...(options.lowStock?.length
+      ? ["", "STOCK BAJO (toca reponer):", ...options.lowStock.map((p) => `- ${p.sku} ${p.name}: ${lowStockLabel(p)}`)]
+      : []),
     "",
     ...rows.map(([label, value]) => `${label}: ${value}`),
     "",

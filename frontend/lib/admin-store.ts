@@ -362,7 +362,7 @@ export function useAdminProducts() {
           body: formData,
           token: readToken(),
         });
-        await loadProducts(true);
+        await refreshCatalog();
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errMsg(e, "No se pudo crear el producto.") };
@@ -379,7 +379,7 @@ export function useAdminProducts() {
           body: formData,
           token: readToken(),
         });
-        await loadProducts(true);
+        await refreshCatalog();
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errMsg(e, "No se pudo guardar el producto.") };
@@ -394,7 +394,7 @@ export function useAdminProducts() {
         method: "DELETE",
         token: readToken(),
       });
-      await loadProducts(true);
+      await refreshCatalog();
       return { ok: true };
     } catch (e) {
       return { ok: false, error: errMsg(e, "No se pudo eliminar el producto.") };
@@ -408,7 +408,7 @@ export function useAdminProducts() {
           method: "DELETE",
           token: readToken(),
         });
-        await loadProducts(true);
+        await refreshCatalog();
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errMsg(e, "No se pudo quitar la foto.") };
@@ -426,7 +426,7 @@ export function useAdminProducts() {
           body: JSON.stringify({ imageIds }),
           token: readToken(),
         });
-        await loadProducts(true);
+        await refreshCatalog();
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errMsg(e, "No se pudo cambiar la foto principal.") };
@@ -465,6 +465,8 @@ export type AdminOrderItem = {
   /** null en pedidos anteriores a esta versión */
   sku: string | null;
   price: string;
+  /** costo al vender: solo llega para el rol ADMIN */
+  costPrice?: string | null;
   qty: number;
 };
 
@@ -484,9 +486,38 @@ export type AdminOrder = {
   /** cuándo salió el aviso por correo, o por qué falló */
   notifiedAt: string | null;
   notifyError: string | null;
+  /** nota del equipo: agencia, código de envío, observaciones */
+  internalNote: string | null;
 };
 
-type OrdState = { list: AdminOrder[]; loaded: boolean; error: string | null };
+export type OrderStatusChange = {
+  id: string;
+  status: OrderStatus;
+  userName: string | null;
+  createdAt: string;
+};
+
+/** Detalle con el historial de estados (se pide al abrir el pedido). */
+export function fetchOrderHistory(id: string) {
+  return apiFetch<AdminOrder & { statusChanges: OrderStatusChange[] }>(`/api/orders/${id}`, {
+    token: readToken(),
+  }).then((o) => o.statusChanges);
+}
+
+export type OrderStats = {
+  pending: number;
+  latest: { id: string; orderNumber: string; customerName: string; total: string } | null;
+};
+
+/** Consulta liviana: pendientes y último pedido (la usa el aviso del panel). */
+export const fetchOrderStats = () =>
+  apiFetch<OrderStats>("/api/orders/stats", { token: readToken() });
+
+/** Recarga la lista solo si alguna pantalla ya la está usando. */
+export const refreshOrdersIfLoaded = () =>
+  ordState.loaded ? loadOrders(true) : Promise.resolve();
+
+type OrdState ={ list: AdminOrder[]; loaded: boolean; error: string | null };
 
 let ordState: OrdState = { list: [], loaded: false, error: null };
 const ORD_SERVER: OrdState = { list: [], loaded: false, error: null };
@@ -584,7 +615,8 @@ export function useAdminOrders() {
           body: JSON.stringify({ status }),
           token: readToken(),
         });
-        await loadOrders(true);
+        // Rechazar o reactivar mueve el stock
+        await Promise.all([loadOrders(true), inventoryStore.reloadIfLoaded()]);
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errMsg(e, "No se pudo actualizar el estado.") };
@@ -593,13 +625,38 @@ export function useAdminOrders() {
     [],
   );
 
+  const saveNote = useCallback(async (id: string, internalNote: string): Promise<Result> => {
+    try {
+      const saved = await apiFetch<{ id: string; internalNote: string | null }>(
+        `/api/orders/${id}/note`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ internalNote }),
+          token: readToken(),
+        },
+      );
+      // Cambio local: no hace falta volver a descargar todos los pedidos
+      ordState = {
+        ...ordState,
+        list: ordState.list.map((o) =>
+          o.id === id ? { ...o, internalNote: saved.internalNote } : o,
+        ),
+      };
+      ordListeners.forEach((l) => l());
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: errMsg(e, "No se pudo guardar la nota.") };
+    }
+  }, []);
+
   const deleteOrder = useCallback(async (id: string): Promise<Result> => {
     try {
       await apiFetch(`/api/orders/${id}`, {
         method: "DELETE",
         token: readToken(),
       });
-      await loadOrders(true);
+      await Promise.all([loadOrders(true), inventoryStore.reloadIfLoaded()]);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: errMsg(e, "No se pudo eliminar el pedido.") };
@@ -624,10 +681,140 @@ export function useAdminOrders() {
     reload: reloadOrders,
     resendNotification,
     setStatus,
+    saveNote,
     deleteOrder,
     // función estable a nivel de módulo, no necesita useCallback
     downloadReceiptPdf: downloadOrderReceiptPdf,
   };
+}
+
+// ===========================================================================
+// Inventario (panel): cantidades, mínimos, costo y proveedor de cada producto
+// ===========================================================================
+
+/**
+ * Store compartido mínimo: carga una vez, todas las pantallas leen la misma
+ * copia y `reload` la refresca. (Las stores de arriba siguen el mismo patrón.)
+ */
+function createStore<T>(empty: T, fetcher: () => Promise<T>, failMsg: string) {
+  type S = { data: T; loaded: boolean; error: string | null };
+  const SERVER: S = { data: empty, loaded: false, error: null };
+  let state: S = SERVER;
+  let loading: Promise<void> | null = null;
+  const listeners = new Set<() => void>();
+
+  function load(force = false): Promise<void> {
+    if (loading) return loading;
+    if (state.loaded && !force) return Promise.resolve();
+    loading = (async () => {
+      try {
+        state = { data: await fetcher(), loaded: true, error: null };
+      } catch (e) {
+        state = { ...state, loaded: true, error: errMsg(e, failMsg) };
+      } finally {
+        loading = null;
+        listeners.forEach((l) => l());
+      }
+    })();
+    return loading;
+  }
+
+  function subscribe(cb: () => void) {
+    listeners.add(cb);
+    if (!state.loaded) void load();
+    return () => {
+      listeners.delete(cb);
+    };
+  }
+
+  return {
+    use: () => useSyncExternalStore(subscribe, () => state, () => SERVER),
+    reload: () => load(true),
+    reloadIfLoaded: () => (state.loaded ? load(true) : Promise.resolve()),
+    clear: () => {
+      state = SERVER;
+    },
+  };
+}
+
+export type InventoryItem = {
+  id: string;
+  name: string;
+  sku: string;
+  slug: string;
+  price: string;
+  compareAtPrice: string | null;
+  offerEndsAt: string | null;
+  /** solo llega para el rol ADMIN */
+  costPrice?: string | null;
+  stock: "EN_STOCK" | "AGOTADO" | "BAJO_PEDIDO";
+  /** null = sin control de cantidad */
+  stockQty: number | null;
+  /** null = usa el mínimo general */
+  minStock: number | null;
+  supplierId: string | null;
+  supplier: { name: string } | null;
+  category: { name: string; slug: string };
+  subcategory: { slug: string };
+  images: { url: string }[];
+  createdAt: string;
+};
+
+type Inventory = { defaultMinStock: number; items: InventoryItem[] };
+
+const inventoryStore = createStore<Inventory>(
+  { defaultMinStock: 5, items: [] },
+  () => apiFetch<Inventory>("/api/inventory", { token: readToken() }),
+  "No se pudo cargar el inventario.",
+);
+
+export function useInventory() {
+  const s = inventoryStore.use();
+  return { ...s.data, ready: s.loaded, error: s.error, reload: inventoryStore.reload };
+}
+
+/** Recarga productos (tienda) e inventario (panel) tras un cambio. */
+export async function refreshCatalog() {
+  await Promise.all([loadProducts(true), inventoryStore.reloadIfLoaded()]);
+}
+
+export type StockLevel = "agotado" | "bajo" | "ok" | "sin-control";
+
+export const STOCK_LEVEL_LABEL: Record<StockLevel, string> = {
+  agotado: "Agotado",
+  bajo: "Stock bajo",
+  ok: "Con stock",
+  "sin-control": "Sin stock registrado",
+};
+
+export function stockLevel(
+  item: Pick<InventoryItem, "stock" | "stockQty" | "minStock">,
+  defaultMin: number,
+): StockLevel {
+  if (item.stock === "AGOTADO" || item.stockQty === 0) return "agotado";
+  if (item.stockQty === null) return "sin-control";
+  return item.stockQty <= (item.minStock ?? defaultMin) ? "bajo" : "ok";
+}
+
+/** Registra una entrada (suma) o un conteo físico (deja la cantidad indicada). */
+export async function addStockMovement(
+  productId: string,
+  type: "ENTRADA" | "AJUSTE",
+  quantity: number,
+  note: string,
+): Promise<Result> {
+  try {
+    await apiFetch(`/api/inventory/${productId}/movements`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type, quantity, note: note.trim() || undefined }),
+      token: readToken(),
+    });
+    await refreshCatalog();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: errMsg(e, "No se pudo registrar el movimiento.") };
+  }
 }
 
 // ===========================================================================
@@ -752,8 +939,9 @@ function emitAuth() {
 function clearSession() {
   if (typeof window !== "undefined") window.localStorage.removeItem(TOKEN_KEY);
   authState = { token: null, user: null, checked: true };
-  // No dejar los pedidos en memoria para la siguiente cuenta
+  // No dejar pedidos ni costos en memoria para la siguiente cuenta
   ordState = ORD_SERVER;
+  inventoryStore.clear();
   emitAuth();
 }
 

@@ -16,10 +16,12 @@ import {
 import { assetUrl } from "@/lib/api";
 import { downloadCsv } from "@/lib/csv";
 import {
+  fetchOrderHistory,
   useAdminAuth,
   useAdminOrders,
   type AdminOrder,
   type OrderStatus,
+  type OrderStatusChange,
   type Result,
 } from "@/lib/admin-store";
 
@@ -46,6 +48,10 @@ const STATUS_STYLE: Record<OrderStatus, string> = {
   ENVIADO: "bg-accent/10 text-accent",
   ENTREGADO: "bg-surface text-text-muted",
 };
+
+/** "2026-11-30" en hora de Perú (para filtrar por fecha). */
+const limaDay = (iso: string) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date(iso));
 
 /** Pedidos por página en la grilla. 24 = 6 filas de 4 columnas. */
 const PAGE_SIZE = 24;
@@ -123,12 +129,15 @@ export default function AdminOrdersPage() {
     error,
     reload,
     setStatus,
+    saveNote,
     deleteOrder,
     downloadReceiptPdf,
     resendNotification,
   } = useAdminOrders();
   const { user } = useAdminAuth();
   const [filter, setFilter] = useState<OrderStatus | "TODOS">("TODOS");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   // El botón del correo llega como /admin/pedidos?pedido=ES-123
   const [query, setQuery] = useState(() =>
     typeof window === "undefined"
@@ -143,6 +152,10 @@ export default function AdminOrdersPage() {
     const qDigits = q.replace(/\D/g, "");
     return orders.filter((o) => {
       if (filter !== "TODOS" && o.status !== filter) return false;
+      if (from || to) {
+        const day = limaDay(o.createdAt);
+        if ((from && day < from) || (to && day > to)) return false;
+      }
       if (!q) return true;
       const matchesPhone =
         qDigits.length > 0 &&
@@ -150,10 +163,11 @@ export default function AdminOrdersPage() {
       return (
         o.orderNumber.toLowerCase().includes(q) ||
         o.customerName.toLowerCase().includes(q) ||
-        matchesPhone
+        matchesPhone ||
+        o.items.some((i) => i.sku?.toLowerCase().includes(q))
       );
     });
-  }, [orders, filter, query]);
+  }, [orders, filter, query, from, to]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -236,10 +250,34 @@ export default function AdminOrdersPage() {
           <input
             value={query}
             onChange={(e) => changeQuery(e.target.value)}
-            placeholder="Buscar por N.º, cliente o celular…"
+            placeholder="Buscar por N.º, cliente, celular o SKU…"
             className="w-full border border-border bg-bg py-2 pl-8 pr-3 text-sm outline-none focus:border-accent"
           />
         </div>
+        <label className="flex items-center gap-1.5 text-xs text-text-muted">
+          Del
+          <input
+            type="date"
+            value={from}
+            max={to || undefined}
+            onChange={(e) => {
+              setFrom(e.target.value);
+              setPage(1);
+            }}
+            className="border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
+          />
+          al
+          <input
+            type="date"
+            value={to}
+            min={from || undefined}
+            onChange={(e) => {
+              setTo(e.target.value);
+              setPage(1);
+            }}
+            className="border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
+          />
+        </label>
         {ready && (
           <p className="font-mono text-xs text-text-muted">
             {filtered.length === 0
@@ -308,6 +346,7 @@ export default function AdminOrdersPage() {
           onDelete={deleteOrder}
           onDownloadPdf={downloadReceiptPdf}
           onResend={resendNotification}
+          onSaveNote={saveNote}
           canDelete={user?.role === "ADMIN"}
         />
       )}
@@ -429,6 +468,7 @@ function OrderDetailModal({
   onDelete,
   onDownloadPdf,
   onResend,
+  onSaveNote,
   canDelete,
 }: {
   order: AdminOrder;
@@ -437,8 +477,31 @@ function OrderDetailModal({
   onDelete: (id: string) => Promise<Result>;
   onDownloadPdf: (id: string, orderNumber: string) => Promise<Result>;
   onResend: (id: string) => Promise<Result>;
+  onSaveNote: (id: string, note: string) => Promise<Result>;
   canDelete: boolean;
 }) {
+  const [note, setNote] = useState(order.internalNote ?? "");
+  const [noteState, setNoteState] = useState<"" | "guardando" | "guardado" | string>("");
+  const [history, setHistory] = useState<OrderStatusChange[] | null>(null);
+
+  // Historial de estados: se pide al abrir y cada vez que cambia el estado
+  useEffect(() => {
+    let alive = true;
+    fetchOrderHistory(order.id).then(
+      (h) => alive && setHistory(h),
+      () => alive && setHistory([]),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [order.id, order.status]);
+
+  async function handleNote() {
+    setNoteState("guardando");
+    const res = await onSaveNote(order.id, note);
+    setNoteState(res.ok ? "guardado" : (res.error ?? "No se pudo guardar."));
+  }
+
   const [mailBusy, setMailBusy] = useState(false);
   const [mailMessage, setMailMessage] = useState("");
   const [saving, setSaving] = useState(false);
@@ -611,6 +674,58 @@ function OrderDetailModal({
             </ul>
           </div>
 
+          <div className="mt-4 border-t border-dashed border-border pt-3">
+            <label
+              htmlFor={`nota-${order.id}`}
+              className="font-mono text-[11px] uppercase tracking-wider text-text-muted"
+            >
+              Nota interna (envío, agencia, observaciones)
+            </label>
+            <textarea
+              id={`nota-${order.id}`}
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value);
+                setNoteState("");
+              }}
+              maxLength={1000}
+              rows={2}
+              placeholder="Ej: Shalom Trujillo, clave 4821 · enviado el lunes"
+              className="mt-1 w-full border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-accent"
+            />
+            <div className="mt-1 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleNote()}
+                disabled={noteState === "guardando" || note === (order.internalNote ?? "")}
+                className="border border-border px-2.5 py-1 text-xs font-medium transition hover:border-accent hover:text-accent disabled:opacity-40"
+              >
+                {noteState === "guardando" ? "Guardando…" : "Guardar nota"}
+              </button>
+              {noteState && noteState !== "guardando" && (
+                <span className={`text-xs ${noteState === "guardado" ? "text-green-700" : "text-red-600"}`}>
+                  {noteState === "guardado" ? "Nota guardada." : noteState}
+                </span>
+              )}
+            </div>
+
+            <p className="mt-3 font-mono text-[11px] uppercase tracking-wider text-text-muted">
+              Historial
+            </p>
+            <ol className="mt-1 space-y-0.5 text-xs text-text-muted">
+              <li>
+                {formatDate(order.createdAt)} · <b className="text-text">Pedido recibido</b>
+              </li>
+              {history?.map((h) => (
+                <li key={h.id}>
+                  {formatDate(h.createdAt)} · <b className="text-text">{STATUS_LABEL[h.status]}</b>
+                  {h.userName && ` · por ${h.userName}`}
+                </li>
+              ))}
+              {history === null && <li>Cargando…</li>}
+            </ol>
+          </div>
+
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-dashed border-border pt-3">
             <button
               type="button"
@@ -705,7 +820,11 @@ function OrderDetailModal({
           <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-dashed border-border pt-3">
             {confirmDel ? (
               <span className="ml-auto inline-flex items-center gap-2 text-xs">
-                <span className="text-text-muted">¿Eliminar este pedido?</span>
+                <span className="text-text-muted">
+                  ¿Eliminar este pedido?
+                  {(order.status === "PENDIENTE_VERIFICACION" || order.status === "PAGO_VERIFICADO") &&
+                    " Sus unidades vuelven al stock."}
+                </span>
                 <button
                   type="button"
                   onClick={() => void handleDelete()}

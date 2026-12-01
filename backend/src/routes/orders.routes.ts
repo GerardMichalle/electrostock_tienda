@@ -7,10 +7,12 @@ import {
   createOrder,
   listOrders,
   getOrder,
+  getOrderStats,
   getOrderReceiptPdf,
   getPublicOrderPdf,
   resendOrderNotification,
   updateOrderStatus,
+  updateOrderNote,
   deleteOrder,
 } from "../controllers/orders.controller";
 
@@ -28,32 +30,20 @@ const orderLimiter = rateLimit({
 // Reenvíos de aviso: protege la cuota de correos.
 const resendLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: 20 });
 
+const team = [requireAuth, requireRole("ADMIN", "STAFF")];
+
 // Público — cliente final crea su pedido en el checkout y descarga su boleta
 router.post("/", orderLimiter, uploadReceipt.single("receipt"), asyncHandler(createOrder));
 router.get("/public/:id/pdf", asyncHandler(getPublicOrderPdf));
 
-// Admin y personal
-router.get("/", requireAuth, requireRole("ADMIN", "STAFF"), asyncHandler(listOrders));
-router.get("/:id", requireAuth, requireRole("ADMIN", "STAFF"), asyncHandler(getOrder));
-router.get(
-  "/:id/receipt-pdf",
-  requireAuth,
-  requireRole("ADMIN", "STAFF"),
-  asyncHandler(getOrderReceiptPdf)
-);
-router.post(
-  "/:id/notify",
-  requireAuth,
-  requireRole("ADMIN", "STAFF"),
-  resendLimiter,
-  asyncHandler(resendOrderNotification)
-);
-router.patch(
-  "/:id/status",
-  requireAuth,
-  requireRole("ADMIN", "STAFF"),
-  asyncHandler(updateOrderStatus)
-);
+// Admin y personal (`/stats` va antes de `/:id`, si no lo tomaría como un id)
+router.get("/", ...team, asyncHandler(listOrders));
+router.get("/stats", ...team, asyncHandler(getOrderStats));
+router.get("/:id", ...team, asyncHandler(getOrder));
+router.get("/:id/receipt-pdf", ...team, asyncHandler(getOrderReceiptPdf));
+router.post("/:id/notify", ...team, resendLimiter, asyncHandler(resendOrderNotification));
+router.patch("/:id/status", ...team, asyncHandler(updateOrderStatus));
+router.patch("/:id/note", ...team, asyncHandler(updateOrderNote));
 // Borrar un pedido destruye el registro de una venta: solo ADMIN
 router.delete("/:id", requireAuth, requireRole("ADMIN"), asyncHandler(deleteOrder));
 

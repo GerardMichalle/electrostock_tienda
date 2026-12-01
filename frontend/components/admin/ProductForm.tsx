@@ -1,14 +1,31 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { type Product, type ProductDetails } from "@/lib/data";
-import { useCategories, type Result } from "@/lib/admin-store";
+import {
+  useAdminAuth,
+  useCategories,
+  type InventoryItem,
+  type Result,
+} from "@/lib/admin-store";
+import { listSuppliers, type Supplier } from "@/lib/admin-team";
 import { STOCK_TO_API } from "@/lib/adapters";
 import ProductImage from "@/components/ProductImage";
 import DetailsEditor from "@/components/admin/DetailsEditor";
 
 type FormMode = "create" | "edit";
+
+const fieldLabel = "mb-1 block font-mono text-[11px] uppercase tracking-wider text-text-muted";
+const fieldInput =
+  "w-full border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-accent";
+
+/** Fecha ISO → día de Perú "YYYY-MM-DD" (para el campo de fecha). */
+const limaDay = (iso: string) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date(iso));
+
+/** Entero ≥ 0, o vacío. */
+const isCount = (v: string) => v.trim() === "" || /^\d+$/.test(v.trim());
 
 /** Recorta textos y descarta filas incompletas antes de enviar la ficha. */
 function cleanDetails(d: ProductDetails): ProductDetails {
@@ -34,6 +51,7 @@ function cleanDetails(d: ProductDetails): ProductDetails {
 export default function ProductForm({
   mode,
   initialProduct,
+  inventory,
   onSubmit,
   onDelete,
   onDeleteImage,
@@ -41,6 +59,8 @@ export default function ProductForm({
 }: {
   mode: FormMode;
   initialProduct?: Product;
+  /** datos internos del producto (cantidad, costo, proveedor) al editar */
+  inventory?: InventoryItem;
   onSubmit: (formData: FormData) => Promise<Result>;
   onDelete?: () => void;
   onDeleteImage?: (imageId: string) => Promise<Result>;
@@ -48,6 +68,21 @@ export default function ProductForm({
 }) {
   const router = useRouter();
   const categories = useCategories();
+  const isAdmin = useAdminAuth().user?.role === "ADMIN";
+
+  const [stockQty, setStockQty] = useState(inventory?.stockQty?.toString() ?? "");
+  const [minStock, setMinStock] = useState(inventory?.minStock?.toString() ?? "");
+  const [costPrice, setCostPrice] = useState(
+    inventory?.costPrice ? Number(inventory.costPrice).toString() : "",
+  );
+  const [supplierId, setSupplierId] = useState(inventory?.supplierId ?? "");
+  const [offerEnd, setOfferEnd] = useState(
+    inventory?.offerEndsAt ? limaDay(inventory.offerEndsAt) : "",
+  );
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  useEffect(() => {
+    listSuppliers().then(setSuppliers, () => {});
+  }, []);
 
   const [name, setName] = useState(initialProduct?.name ?? "");
   const [sku, setSku] = useState(initialProduct?.sku ?? "");
@@ -155,6 +190,14 @@ export default function ProductForm({
       );
       return;
     }
+    if (!isCount(stockQty) || !isCount(minStock)) {
+      setError("La cantidad en stock y el stock mínimo deben ser números enteros (0 o más).");
+      return;
+    }
+    if (costPrice.trim() && !(Number(costPrice) >= 0)) {
+      setError("El costo debe ser un número válido.");
+      return;
+    }
     const totalPhotos = existingImages.length + newFiles.length;
     if (mode === "create" && newFiles.length === 0) {
       setError("Sube al menos una foto del producto.");
@@ -185,6 +228,19 @@ export default function ProductForm({
     fd.append("details", JSON.stringify(cleanDetails(details)));
     // Siempre se envía: vacío significa "quitar el video"
     fd.append("videoUrl", videoUrl.trim());
+    // Inventario: vacío = sin control de cantidad / mínimo general / sin proveedor.
+    // Al editar sin esos datos no se envían (el servidor los deja como están).
+    if (mode === "create" || inventory) {
+      fd.append("stockQty", stockQty.trim());
+      fd.append("minStock", minStock.trim());
+      fd.append("supplierId", supplierId);
+      if (isAdmin) fd.append("costPrice", costPrice.trim());
+    }
+    // La oferta termina al final de ese día (hora de Perú)
+    fd.append(
+      "offerEndsAt",
+      compareAtPrice.trim() && offerEnd ? `${offerEnd}T23:59:59-05:00` : "",
+    );
     newFiles.forEach((file) => fd.append("images", file));
 
     setSubmitting(true);
@@ -256,7 +312,105 @@ export default function ProductForm({
             precio tachado y entra en la sección <strong>Ofertas</strong> de la
             tienda. Déjalo vacío para quitar la oferta.
           </p>
+          {compareAtPrice.trim() && (
+            <div className="mt-3">
+              <label className={fieldLabel} htmlFor="offer-end">
+                La oferta termina el (opcional)
+              </label>
+              <input
+                id="offer-end"
+                type="date"
+                value={offerEnd}
+                onChange={(e) => setOfferEnd(e.target.value)}
+                className={`${fieldInput} max-w-48`}
+              />
+              <p className="mt-1 font-mono text-[11px] text-text-muted">
+                Al terminar ese día, el precio vuelve solo al precio anterior.
+              </p>
+            </div>
+          )}
         </div>
+
+        <fieldset className="grid gap-4 border border-border p-4 sm:col-span-2 sm:grid-cols-2">
+          <legend className="px-1 font-display text-sm font-bold">Inventario y costo</legend>
+          <div>
+            <label className={fieldLabel} htmlFor="stock-qty">
+              Unidades en stock
+            </label>
+            <input
+              id="stock-qty"
+              type="number"
+              min="0"
+              step="1"
+              value={stockQty}
+              onChange={(e) => setStockQty(e.target.value)}
+              placeholder="Vacío = sin control"
+              className={fieldInput}
+            />
+            <p className="mt-1 font-mono text-[11px] text-text-muted">
+              Cada venta descuenta sola y en 0 se marca Agotado. Vacío: no se
+              controla la cantidad (útil para «Bajo pedido»).
+            </p>
+          </div>
+          <div>
+            <label className={fieldLabel} htmlFor="min-stock">
+              Stock mínimo (alerta)
+            </label>
+            <input
+              id="min-stock"
+              type="number"
+              min="0"
+              step="1"
+              value={minStock}
+              onChange={(e) => setMinStock(e.target.value)}
+              placeholder="Vacío = el general"
+              className={fieldInput}
+            />
+            <p className="mt-1 font-mono text-[11px] text-text-muted">
+              Con esta cantidad o menos, aparece en «Por reponer».
+            </p>
+          </div>
+          <div>
+            <label className={fieldLabel} htmlFor="supplier">
+              Proveedor
+            </label>
+            <select
+              id="supplier"
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              className={fieldInput}
+            >
+              <option value="">Sin proveedor</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          {isAdmin && (
+            <div>
+              <label className={fieldLabel} htmlFor="cost">
+                Costo unitario (S/) — privado
+              </label>
+              <input
+                id="cost"
+                type="number"
+                min="0"
+                step="0.01"
+                value={costPrice}
+                onChange={(e) => setCostPrice(e.target.value)}
+                placeholder="Lo que te cuesta a ti"
+                className={fieldInput}
+              />
+              <p className="mt-1 font-mono text-[11px] text-text-muted">
+                {costPrice.trim() && Number(price) > 0 && Number(costPrice) >= 0
+                  ? `Ganas S/ ${(Number(price) - Number(costPrice)).toFixed(2)} por unidad (${Math.round(((Number(price) - Number(costPrice)) / Number(price)) * 100)}% de margen).`
+                  : "Solo lo ven los administradores. Sirve para el reporte de ganancias."}
+              </p>
+            </div>
+          )}
+        </fieldset>
 
         <div>
           <label className="mb-1 block font-mono text-[11px] uppercase tracking-wider text-text-muted">
@@ -317,6 +471,11 @@ export default function ProductForm({
               </button>
             ))}
           </div>
+          {stockQty.trim() !== "" && (
+            <p className="mt-1 font-mono text-[11px] text-text-muted">
+              Con unidades registradas, «Agotado» y «En stock» se actualizan solos.
+            </p>
+          )}
         </div>
 
         <div className="sm:col-span-2">

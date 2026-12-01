@@ -26,10 +26,11 @@ export default function AdminNotificationsPage() {
 
   return (
     <div className="max-w-xl">
-      <h1 className="font-display text-2xl font-bold">Avisos por correo</h1>
+      <h1 className="font-display text-2xl font-bold">Alertas y avisos</h1>
       <p className="mt-1 text-sm text-text-muted">
-        Cada vez que un cliente haga un pedido llega un correo con sus datos, los
-        productos, el total, la boleta en PDF y la captura del pago.
+        Por cada pedido llega un correo con los datos del cliente, los productos,
+        el total, la boleta en PDF y la captura del pago. Aquí también defines
+        cuándo un producto tiene stock bajo.
       </p>
 
       {loadError && (
@@ -41,7 +42,45 @@ export default function AdminNotificationsPage() {
         <p className="mt-4 font-mono text-sm text-text-muted">Cargando…</p>
       )}
       {config && <NotificationForm initial={config} />}
+      <BrowserAlerts />
     </div>
+  );
+}
+
+/** Aviso del sistema (con sonido) cuando entra un pedido y el panel está abierto. */
+function BrowserAlerts() {
+  const [permission, setPermission] = useState<NotificationPermission | "no-soportado">(() =>
+    typeof window !== "undefined" && "Notification" in window
+      ? Notification.permission
+      : "no-soportado",
+  );
+
+  const text: Record<typeof permission, string> = {
+    granted: "Activadas en este navegador.",
+    denied:
+      "Bloqueadas. Para activarlas, permite las notificaciones de este sitio en la configuración del navegador.",
+    default: "Desactivadas en este navegador.",
+    "no-soportado": "Este navegador no permite notificaciones.",
+  };
+
+  return (
+    <section className="mt-4 border border-border bg-bg p-4">
+      <h2 className="font-display text-base font-bold">Notificaciones en este equipo</h2>
+      <p className="mt-1 text-sm text-text-muted">
+        Con el panel abierto (aunque esté en otra pestaña), cada pedido nuevo muestra un
+        aviso en la pantalla. Se activa por separado en cada computadora o celular.
+      </p>
+      <p className="mt-2 text-sm font-medium">{text[permission]}</p>
+      {permission === "default" && (
+        <button
+          type="button"
+          onClick={() => void Notification.requestPermission().then(setPermission)}
+          className="mt-3 border border-accent bg-accent px-4 py-2 text-sm font-medium text-white transition hover:bg-accent-dark"
+        >
+          Activar notificaciones
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -50,15 +89,26 @@ function NotificationForm({ initial }: { initial: NotificationConfig }) {
   const [enabled, setEnabled] = useState(initial.notifyEnabled);
   const [name, setName] = useState(initial.notifyName);
   const [emails, setEmails] = useState(initial.notifyEmails);
+  const [minStock, setMinStock] = useState(String(initial.defaultMinStock));
+  const [stockAlerts, setStockAlerts] = useState(initial.stockAlertsEnabled);
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
   const dirty =
-    enabled !== saved.notifyEnabled || name !== saved.notifyName || emails !== saved.notifyEmails;
+    enabled !== saved.notifyEnabled ||
+    name !== saved.notifyName ||
+    emails !== saved.notifyEmails ||
+    minStock !== String(saved.defaultMinStock) ||
+    stockAlerts !== saved.stockAlertsEnabled;
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const min = Number(minStock);
+    if (!Number.isInteger(min) || min < 0) {
+      setError("El stock mínimo debe ser un número entero de 0 o más.");
+      return;
+    }
     setBusy("save");
     setError("");
     setMessage("");
@@ -67,10 +117,13 @@ function NotificationForm({ initial }: { initial: NotificationConfig }) {
         notifyEnabled: enabled,
         notifyName: name,
         notifyEmails: emails,
+        defaultMinStock: min,
+        stockAlertsEnabled: stockAlerts,
       });
       setSaved(next);
       setName(next.notifyName);
       setEmails(next.notifyEmails);
+      setMinStock(String(next.defaultMinStock));
       setMessage("Cambios guardados.");
     } catch (err) {
       setError(errorText(err, "No se pudo guardar."));
@@ -144,6 +197,34 @@ function NotificationForm({ initial }: { initial: NotificationConfig }) {
             Hasta 5, separados por coma.
           </p>
         </div>
+
+        <fieldset className="border-t border-dashed border-border pt-4">
+          <legend className="pr-2 font-display text-sm font-bold">Stock</legend>
+          <label className={labelClass} htmlFor="min-stock">
+            Stock mínimo general
+          </label>
+          <input
+            id="min-stock"
+            type="number"
+            min={0}
+            step={1}
+            value={minStock}
+            onChange={(e) => setMinStock(e.target.value)}
+            className={`${inputClass} max-w-40`}
+          />
+          <p className="mt-1 font-mono text-[11px] text-text-muted">
+            Con esta cantidad o menos, un producto aparece en «Stock bajo». Cada
+            producto puede tener su propio mínimo en su ficha.
+          </p>
+          <label className="mt-3 flex items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={stockAlerts}
+              onChange={(e) => setStockAlerts(e.target.checked)}
+            />
+            Avisarme en el correo del pedido qué productos quedaron con stock bajo
+          </label>
+        </fieldset>
 
         {error && (
           <p className="text-sm text-red-600" role="alert">

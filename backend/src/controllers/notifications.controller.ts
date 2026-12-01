@@ -25,6 +25,8 @@ async function currentConfig() {
     recipients: resolveRecipients(s?.notifyEmails),
     mailerConfigured: mailerConfigured(),
     from: mailerFrom(),
+    defaultMinStock: s?.defaultMinStock ?? 5,
+    stockAlertsEnabled: s?.stockAlertsEnabled ?? true,
   };
 }
 
@@ -36,6 +38,13 @@ const updateSchema = z.object({
   notifyEnabled: z.boolean(),
   notifyName: z.string().trim().max(60),
   notifyEmails: z.string().max(600),
+  defaultMinStock: z
+    .number({ invalid_type_error: "El stock mínimo debe ser un número." })
+    .int("El stock mínimo debe ser un número entero.")
+    .min(0, "El stock mínimo no puede ser negativo.")
+    .max(100_000)
+    .optional(),
+  stockAlertsEnabled: z.boolean().optional(),
 });
 
 export async function updateNotifications(req: Request, res: Response) {
@@ -54,6 +63,8 @@ export async function updateNotifications(req: Request, res: Response) {
     notifyEnabled: parsed.data.notifyEnabled,
     notifyName: parsed.data.notifyName || null,
     notifyEmails: emails.join(", ") || null,
+    defaultMinStock: parsed.data.defaultMinStock,
+    stockAlertsEnabled: parsed.data.stockAlertsEnabled,
   };
   await prisma.storeSettings.upsert({
     where: { id: SETTINGS_ID },

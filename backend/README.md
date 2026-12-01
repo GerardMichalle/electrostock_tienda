@@ -105,16 +105,37 @@ curl -X POST http://localhost:4000/api/auth/login \
 
 | | Administrador (`ADMIN`) | Personal (`STAFF`) |
 |---|---|---|
-| Productos y categorías | ✅ | ✅ |
-| Ver pedidos, cambiar estado, reenviar aviso | ✅ | ✅ |
+| Productos, categorías, inventario, ofertas | ✅ | ✅ |
+| Proveedores (crear y editar) | ✅ | ✅ |
+| Eliminar proveedores | ✅ | — |
+| Ver pedidos y clientes, cambiar estado, notas, reenviar aviso | ✅ | ✅ |
 | Borrar pedidos | ✅ | — |
+| Costo de los productos y Reportes (ganancias) | ✅ | — |
 | Datos de pago (Yape / Plin) | ✅ | — |
-| Avisos por correo | ✅ | — |
+| Alertas (correo y stock mínimo) | ✅ | — |
 | Usuarios del panel | ✅ | — |
 
 La API consulta el usuario en cada petición: al desactivarlo, eliminarlo,
 cambiarle el rol o la contraseña, sus sesiones dejan de servir al instante.
 Siempre queda al menos un administrador activo.
+
+## Inventario (stock por cantidad)
+
+- Un producto **sin cantidad** (`stockQty` vacío) funciona como antes: solo con
+  el estado En stock / Agotado / Bajo pedido.
+- Con cantidad, cada pedido la descuenta al crearse (en la misma transacción:
+  nunca se venden más unidades de las que hay) y en 0 pasa a Agotado.
+- Rechazar un pedido devuelve sus unidades; sacarlo de Rechazado las vuelve a
+  descontar. Eliminar un pedido pendiente o con pago verificado las devuelve;
+  uno enviado o entregado, no.
+- Todo cambio queda en `movimientos_inventario` (entrada, venta, devolución,
+  ajuste) con el usuario.
+- Stock bajo: cantidad igual o menor al mínimo del producto o, si no tiene, al
+  mínimo general (sección Alertas). El correo del pedido avisa si alguno quedó así.
+- El costo (`precio_costo`) y la cantidad nunca salen en la API pública. El
+  costo se copia en cada venta para calcular la ganancia.
+- Ofertas con fecha de fin: el servidor revisa cada 5 minutos y devuelve el
+  precio normal a las vencidas (una sola instancia).
 
 ## Avisos de pedidos por correo (Resend)
 
@@ -125,7 +146,7 @@ Siempre queda al menos un administrador activo.
    recibirá los avisos y `EMAIL_FROM` queda en `onboarding@resend.dev`.
    Para enviar a otros correos hay que verificar un dominio y usarlo en
    `EMAIL_FROM`.
-4. En el panel, sección **Avisos**: nombre para el saludo, correos de destino y
+4. En el panel, sección **Alertas**: nombre para el saludo, correos de destino y
    botón de prueba.
 
 El correo sale en segundo plano: si falla, el pedido se guarda igual, el error
@@ -174,8 +195,16 @@ Debe terminar sin errores y crear la carpeta `dist/`.
 | PATCH | `/api/products/:id/images/order` | Ordenar fotos (`{ imageIds }`, la primera es la principal) |
 | PATCH | `/api/auth/me`, `/api/auth/password` | Mi cuenta |
 | GET/POST/PATCH/DELETE | `/api/users` | Usuarios del panel (solo `ADMIN`) |
-| GET/PATCH | `/api/notifications` | Avisos por correo (solo `ADMIN`) |
+| GET/PATCH | `/api/notifications` | Alertas: correo de avisos y stock mínimo (solo `ADMIN`) |
 | POST | `/api/notifications/test` | Correo de prueba (solo `ADMIN`) |
+| GET | `/api/orders/stats` | Pendientes y último pedido (consulta liviana para el aviso del panel) |
+| PATCH | `/api/orders/:id/note` | Nota interna del pedido |
+| GET | `/api/inventory` | Stock, mínimos, proveedor y costo (costo solo `ADMIN`) |
+| POST | `/api/inventory/:id/movements` | Entrada (`{ type: "ENTRADA", quantity }`) o conteo (`{ type: "AJUSTE", quantity }`) |
+| GET | `/api/inventory/movements` | Historial (`?productId=`, `?limit=`) |
+| GET/POST/PATCH/DELETE | `/api/suppliers` | Proveedores (eliminar: solo `ADMIN`) |
+| POST | `/api/offers/apply`, `/api/offers/end` | Descuento en lote (`{ productIds, percent, endsAt? }`) y terminar ofertas |
+| GET | `/api/reports/sales`, `/api/reports/products` | Reportes por periodo (`?from=&to=` días de Perú; solo `ADMIN`) |
 
 ## Seguridad — antes de mostrárselo al cliente
 

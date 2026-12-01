@@ -6,9 +6,21 @@ import { HttpError } from "../lib/errors";
 import { slugify } from "../utils/slugify";
 import { removeUpload, saveUploads } from "../middleware/upload";
 import { toEmbedUrl } from "../utils/video";
+import { stockStatusFor } from "../lib/inventory";
 
 const MAX_IMAGES = 8;
 const MAX_PRICE = 99_999_999; // cabe en Decimal(10,2)
+
+// Datos internos que la API pública (tienda, carrito) nunca debe mostrar.
+export const PUBLIC_OMIT = {
+  costPrice: true,
+  stockQty: true,
+  minStock: true,
+  supplierId: true,
+} as const;
+
+/** El costo solo lo ve el rol ADMIN. */
+const costOmit = (req: Request) => ({ costPrice: req.user?.role !== "ADMIN" });
 
 const stockEnum = z.enum(["EN_STOCK", "AGOTADO", "BAJO_PEDIDO"]);
 
@@ -34,6 +46,31 @@ const requiredMoney = z.preprocess(
     .number({ invalid_type_error: "Ingresa un precio válido." })
     .positive("El precio debe ser mayor a 0.")
     .max(MAX_PRICE, "El precio es demasiado alto."),
+);
+
+/** "" / null → null (quitar); si no, un entero ≥ 0. */
+const optionalCount = (label: string) =>
+  z.preprocess(
+    (v) => (v === "" || v === null ? null : v),
+    z.union([
+      z.null(),
+      z.coerce
+        .number({ invalid_type_error: `${label}: ingresa un número.` })
+        .int(`${label}: debe ser un número entero.`)
+        .min(0, `${label}: no puede ser negativo.`)
+        .max(1_000_000, `${label}: es demasiado alto.`),
+    ]),
+  );
+
+const optionalCost = z.preprocess(
+  (v) => (v === "" || v === null ? null : v),
+  z.union([
+    z.null(),
+    z.coerce
+      .number({ invalid_type_error: "Ingresa un costo válido." })
+      .min(0, "El costo no puede ser negativo.")
+      .max(MAX_PRICE, "El costo es demasiado alto."),
+  ]),
 );
 
 // ---------- Ficha ampliada (columna Product.details, JSON opcional) ----------
@@ -141,6 +178,7 @@ export async function listProducts(req: Request, res: Response) {
   const [items, total] = await Promise.all([
     prisma.product.findMany({
       where,
+      omit: PUBLIC_OMIT,
       include: { images: { orderBy: { order: "asc" } }, category: true, subcategory: true },
       // `id` desempata: sin él, la paginación puede repetir u omitir productos
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -156,6 +194,7 @@ export async function listProducts(req: Request, res: Response) {
 export async function getProductBySlug(req: Request, res: Response) {
   const product = await prisma.product.findUnique({
     where: { slug: req.params.slug },
+    omit: PUBLIC_OMIT,
     include: { images: { orderBy: { order: "asc" } }, category: true, subcategory: true },
   });
   if (!product) throw new HttpError(404, "Producto no encontrado.");
@@ -176,7 +215,45 @@ const productInputSchema = z.object({
   description: z.string().max(8000).optional(),
   details: z.preprocess(parseDetailsField, productDetailsSchema.optional()),
   videoUrl: z.string().trim().max(500).optional(),
+  stockQty: optionalCount("Cantidad en stock").optional(),
+  minStock: optionalCount("Stock mínimo").optional(),
+  costPrice: optionalCost.optional(),
+  supplierId: z.string().max(40).optional(),
+  offerEndsAt: z.string().max(40).optional(),
 });
+
+type ProductInput = Partial<z.infer<typeof productInputSchema>>;
+
+/** undefined = no se envió · "" = quitar · fecha futura = fin de la oferta. */
+function resolveOfferEnd(value: string | undefined): Date | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw new HttpError(400, "Fecha de fin de oferta inválida.");
+  if (date.getTime() <= Date.now()) {
+    throw new HttpError(400, "La fecha de fin de la oferta debe ser futura.");
+  }
+  return date;
+}
+
+/** undefined = no se envió · "" = sin proveedor · id = debe existir. */
+async function resolveSupplier(value: string | undefined): Promise<string | null | undefined> {
+  if (value === undefined) return undefined;
+  if (!value) return null;
+  const supplier = await prisma.supplier.findUnique({ where: { id: value }, select: { id: true } });
+  if (!supplier) throw new HttpError(400, "El proveedor elegido ya no existe.");
+  return value;
+}
+
+/** Campos de inventario comunes a crear y editar. */
+async function inventoryFields(req: Request, data: ProductInput) {
+  return {
+    supplierId: await resolveSupplier(data.supplierId),
+    minStock: data.minStock,
+    // El costo solo lo cambia un ADMIN (el formulario del PERSONAL no lo envía)
+    costPrice: req.user!.role === "ADMIN" ? data.costPrice : undefined,
+  };
+}
 
 /** undefined = no se envió · "" = quitar el video · enlace = formato embed. */
 function resolveVideo(value: string | undefined): string | null | undefined {
@@ -227,6 +304,10 @@ export async function createProduct(req: Request, res: Response) {
   }
 
   const videoUrl = resolveVideo(data.videoUrl);
+  const compareAtPrice = data.compareAtPrice ?? null;
+  const offerEndsAt = compareAtPrice === null ? null : (resolveOfferEnd(data.offerEndsAt) ?? null);
+  const extra = await inventoryFields(req, data);
+  const stockQty = data.stockQty ?? null;
   const slug = await uniqueSlug(`${data.name}-${data.sku}`);
   const imageUrls = await saveUploads(files, "products");
 
@@ -236,10 +317,13 @@ export async function createProduct(req: Request, res: Response) {
       sku: data.sku,
       slug,
       price: data.price,
-      compareAtPrice: data.compareAtPrice ?? null,
+      compareAtPrice,
+      offerEndsAt,
       categoryId: data.categoryId,
       subcategoryId: data.subcategoryId,
-      stock: data.stock,
+      stock: stockStatusFor(0, stockQty, data.stock),
+      stockQty,
+      ...extra,
       spec: data.spec,
       description: data.description,
       details: normalizeDetails(data.details),
@@ -247,7 +331,22 @@ export async function createProduct(req: Request, res: Response) {
       images: {
         create: imageUrls.map((url, index) => ({ url, order: index })),
       },
+      // El stock inicial queda en el historial
+      ...(stockQty
+        ? {
+            movements: {
+              create: {
+                type: "ENTRADA",
+                quantity: stockQty,
+                stockAfter: stockQty,
+                note: "Stock inicial",
+                userName: req.user!.name,
+              },
+            },
+          }
+        : {}),
     },
+    omit: costOmit(req),
     include: { images: true },
   });
 
@@ -303,6 +402,32 @@ export async function updateProduct(req: Request, res: Response) {
   ) {
     compareAtPrice = null;
   }
+  // Sin oferta no hay fecha de fin
+  const offerEndsAt = compareAtPrice === null ? null : resolveOfferEnd(data.offerEndsAt);
+  const extra = await inventoryFields(req, data);
+
+  // Cantidad: si cambia, el ajuste queda en el historial
+  const qtyChanged = data.stockQty !== undefined && data.stockQty !== product.stockQty;
+  const nextQty = qtyChanged ? data.stockQty! : product.stockQty;
+  const stock =
+    data.stock !== undefined || qtyChanged
+      ? stockStatusFor(product.stockQty, nextQty, data.stock ?? product.stock)
+      : undefined;
+  const movement =
+    qtyChanged && nextQty !== null
+      ? {
+          create: {
+            type: "AJUSTE" as const,
+            quantity: nextQty - (product.stockQty ?? 0),
+            stockAfter: nextQty,
+            note:
+              product.stockQty === null
+                ? "Inicio del control de stock"
+                : "Ajuste desde la ficha del producto",
+            userName: req.user!.name,
+          },
+        }
+      : undefined;
 
   const files = (req.files as Express.Multer.File[] | undefined) ?? [];
   let nextOrder = 0;
@@ -327,9 +452,13 @@ export async function updateProduct(req: Request, res: Response) {
       price: data.price,
       // undefined = no se envió; null = limpiar; número = fijar
       compareAtPrice,
+      offerEndsAt,
       categoryId: data.categoryId,
       subcategoryId: data.subcategoryId,
-      stock: data.stock,
+      stock,
+      stockQty: qtyChanged ? nextQty : undefined,
+      ...extra,
+      movements: movement,
       spec: data.spec,
       description: data.description,
       details: normalizeDetails(data.details),
@@ -342,6 +471,7 @@ export async function updateProduct(req: Request, res: Response) {
           }
         : {}),
     },
+    omit: costOmit(req),
     include: { images: { orderBy: { order: "asc" } } },
   });
 

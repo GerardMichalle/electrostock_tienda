@@ -19,6 +19,8 @@ if (JWT_SECRET.length < 32) {
 export type AuthPayload = {
   userId: string;
   email: string;
+  /** para el historial: quién movió el stock o cambió un pedido */
+  name: string;
   role: "ADMIN" | "STAFF";
 };
 
@@ -68,7 +70,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     }
 
     // El rol sale de la base, nunca del token.
-    req.user = { userId: user.id, email: user.email, role: user.role };
+    req.user = { userId: user.id, email: user.email, name: user.name, role: user.role };
     next();
   } catch (e) {
     next(e);

@@ -14,6 +14,10 @@ import ordersRoutes from "./routes/orders.routes";
 import settingsRoutes from "./routes/settings.routes";
 import usersRoutes from "./routes/users.routes";
 import notificationsRoutes from "./routes/notifications.routes";
+import inventoryRoutes from "./routes/inventory.routes";
+import suppliersRoutes from "./routes/suppliers.routes";
+import offersRoutes from "./routes/offers.routes";
+import reportsRoutes from "./routes/reports.routes";
 
 export function createApp() {
   const app = express();
@@ -64,6 +68,10 @@ export function createApp() {
   app.use("/api/settings", settingsRoutes);
   app.use("/api/users", usersRoutes);
   app.use("/api/notifications", notificationsRoutes);
+  app.use("/api/inventory", inventoryRoutes);
+  app.use("/api/suppliers", suppliersRoutes);
+  app.use("/api/offers", offersRoutes);
+  app.use("/api/reports", reportsRoutes);
 
   app.use((_req, res) => {
     res.status(404).json({ error: "Ruta no encontrada." });

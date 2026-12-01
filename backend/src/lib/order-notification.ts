@@ -6,6 +6,7 @@ import { emailSchema } from "./password";
 import { buildOrderEmail } from "../utils/order-email";
 import { brandImages } from "../utils/email-layout";
 import { orderPdfBuffer } from "../utils/order-pdf";
+import { isLowStock } from "./inventory";
 
 export const MAX_RECIPIENTS = 5;
 
@@ -34,6 +35,22 @@ export function panelUrl(): string {
     origins[0] ||
     "http://localhost:3000";
   return url.replace(/\/$/, "");
+}
+
+/** Productos del pedido que quedaron en su stock mínimo o por debajo. */
+async function lowStockOf(
+  order: { items: { productId: string | null }[] },
+  settings: { defaultMinStock: number } | null,
+) {
+  const ids = order.items.map((i) => i.productId).filter((id): id is string => Boolean(id));
+  const products = await prisma.product.findMany({
+    where: { id: { in: ids }, stockQty: { not: null } },
+    select: { name: true, sku: true, stockQty: true, minStock: true },
+  });
+  const defaultMin = settings?.defaultMinStock ?? 5;
+  return products
+    .filter((p) => isLowStock(p.stockQty, p.minStock, defaultMin))
+    .map((p) => ({ ...p, stockQty: p.stockQty ?? 0, minStock: p.minStock ?? defaultMin }));
 }
 
 /**
@@ -68,12 +85,13 @@ export async function notifyOrder(
     const to = resolveRecipients(settings?.notifyEmails);
     let result: SendResult;
     if (!to.length) {
-      result = { ok: false, error: "No hay un correo de destino configurado (sección Avisos)." };
+      result = { ok: false, error: "No hay un correo de destino configurado (sección Alertas)." };
     } else {
       const mail = buildOrderEmail(order, {
         recipientName: settings?.notifyName,
         panelUrl: panelUrl(),
         receiptUrl: order.receiptUrl.startsWith("http") ? order.receiptUrl : null,
+        lowStock: settings?.stockAlertsEnabled === false ? [] : await lowStockOf(order, settings),
       });
       const attachments: Attachment[] = [
         { filename: `boleta-${order.orderNumber}.pdf`, content: await orderPdfBuffer(order) },
