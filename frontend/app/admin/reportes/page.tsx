@@ -32,9 +32,21 @@ const daysBetween = (a: string, b: string) => Math.round((toDate(b).getTime() - 
 const minDay = (a: string, b: string) => (a < b ? a : b);
 
 type PresetKey = "7d" | "30d" | "mes" | "mes-pasado" | "anio" | "personalizado";
+type Period = { range: DateRange; compare: DateRange; vs: string };
+type Report = Period & { sales: SalesReport; products: ProductReportRow[] };
+
+/** Qué le falta al rango escrito a mano ("" si ya se puede calcular). */
+function customProblem({ from, to }: DateRange) {
+  // Mientras se escribe llegan fechas vacías o años a medias ("0002-11-15")
+  const complete = /^20\d{2}-\d{2}-\d{2}$/;
+  if (!complete.test(from) || !complete.test(to)) return "Completa ambas fechas.";
+  if (from > to) return "La fecha inicial no puede ser posterior a la final.";
+  if (daysBetween(from, to) >= 3 * 366) return "El rango máximo es de 3 años.";
+  return "";
+}
 
 /** Periodo y con qué se compara (el equivalente anterior). */
-function presetRanges(key: PresetKey, custom: DateRange): { range: DateRange; compare: DateRange; vs: string } {
+function presetRanges(key: PresetKey, custom: DateRange): Period {
   const today = todayLima();
   const previousOf = (r: DateRange) => {
     const len = daysBetween(r.from, r.to) + 1;
@@ -106,24 +118,25 @@ const inputClass = "border border-border bg-bg px-3 py-2 text-sm outline-none fo
 export default function ReportsPage() {
   const [preset, setPreset] = useState<PresetKey>("30d");
   const [custom, setCustom] = useState<DateRange>(() => ({ from: monthStart(todayLima()), to: todayLima() }));
-  const { range, compare, vs } = presetRanges(preset, custom);
-  const [sales, setSales] = useState<SalesReport | null>(null);
-  const [products, setProducts] = useState<ProductReportRow[] | null>(null);
+  // No se calcula nada con un rango incompleto o al revés
+  const problem = preset === "personalizado" ? customProblem(custom) : "";
+  const wanted = problem ? null : presetRanges(preset, custom);
+  // Cada reporte se guarda con sus fechas: se dibuja siempre con las suyas
+  const [report, setReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const period = wanted ?? report;
 
-  const key = `${range.from}|${range.to}|${compare.from}|${compare.to}`;
-  const validCustom = preset !== "personalizado" || (custom.from && custom.to && custom.from <= custom.to);
+  const key = wanted ? `${wanted.range.from}|${wanted.range.to}|${wanted.compare.from}|${wanted.compare.to}` : "";
   useEffect(() => {
-    if (!validCustom) return;
+    if (!wanted) return;
     let alive = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- indicador de carga al cambiar el periodo
     setLoading(true);
-    Promise.all([getSalesReport(range, compare), getProductsReport(range)]).then(
-      ([s, p]) => {
+    Promise.all([getSalesReport(wanted.range, wanted.compare), getProductsReport(wanted.range)]).then(
+      ([sales, products]) => {
         if (!alive) return;
-        setSales(s);
-        setProducts(p);
+        setReport({ ...wanted, sales, products });
         setError("");
         setLoading(false);
       },
@@ -137,7 +150,7 @@ export default function ReportsPage() {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` resume ambos rangos
-  }, [key, validCustom]);
+  }, [key]);
 
   return (
     <div>
@@ -169,19 +182,27 @@ export default function ReportsPage() {
           </span>
         )}
       </div>
-      <p className="mt-2 font-mono text-[11px] text-text-muted">
-        {dayLabel(range.from, "day")} – {dayLabel(range.to, "day")} {range.to.slice(0, 4)} · {vs} ({dayLabel(compare.from, "day")} – {dayLabel(compare.to, "day")} {compare.to.slice(0, 4)})
-      </p>
+      {problem && (
+        <p role="status" className="mt-2 text-xs font-medium text-amber-700">
+          {problem}
+          {report && " Mientras tanto, abajo sigue el último reporte."}
+        </p>
+      )}
+      {period && (
+        <p className="mt-2 font-mono text-[11px] text-text-muted">
+          {dayLabel(period.range.from, "day")} – {dayLabel(period.range.to, "day")} {period.range.to.slice(0, 4)} · {period.vs} ({dayLabel(period.compare.from, "day")} – {dayLabel(period.compare.to, "day")} {period.compare.to.slice(0, 4)})
+        </p>
+      )}
 
       {error && <p className="mt-4 border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
-      {!sales && !error && <p className="mt-6 font-mono text-sm text-text-muted">Cargando…</p>}
+      {!report && !error && !problem && <p className="mt-6 font-mono text-sm text-text-muted">Cargando…</p>}
 
-      {sales && (
+      {report && (
         // Al cambiar de periodo se mantiene lo anterior, atenuado, hasta que llega lo nuevo
-        <div className={`transition-opacity ${loading ? "opacity-60" : ""}`}>
-          <Kpis sales={sales} />
-          <SalesChart sales={sales} range={range} compare={compare} />
-          {products && <ProductsTable rows={products} range={range} />}
+        <div className={`transition-opacity ${loading && !problem ? "opacity-60" : ""}`}>
+          <Kpis sales={report.sales} />
+          <SalesChart sales={report.sales} range={report.range} compare={report.compare} />
+          <ProductsTable rows={report.products} range={report.range} />
         </div>
       )}
     </div>
@@ -260,7 +281,7 @@ const tickLabel = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}K` : n.t
 function SalesChart({ sales, range, compare }: { sales: SalesReport; range: DateRange; compare: DateRange }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(720);
-  const [hover, setHover] = useState<number | null>(null);
+  const [pointed, setHover] = useState<number | null>(null);
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -282,6 +303,8 @@ function SalesChart({ sales, range, compare }: { sales: SalesReport; range: Date
   const plotW = width - left - right, plotH = H - top - bottom;
   const max = niceMax(Math.max(...now, ...before.map((v) => v ?? 0)));
   const n = xsNow.length;
+  // Si llega un periodo más corto con el mouse encima, ese día ya no existe
+  const hover = pointed !== null && pointed < n ? pointed : null;
   const x = (i: number) => left + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
   const y = (v: number) => top + plotH - (v / max) * plotH;
   const path = (vals: (number | null)[]) =>
@@ -300,7 +323,7 @@ function SalesChart({ sales, range, compare }: { sales: SalesReport; range: Date
 
   function onKey(e: React.KeyboardEvent) {
     if (e.key === "ArrowRight") setHover((h) => Math.min(n - 1, (h ?? -1) + 1));
-    else if (e.key === "ArrowLeft") setHover((h) => Math.max(0, (h ?? n) - 1));
+    else if (e.key === "ArrowLeft") setHover((h) => Math.max(0, Math.min(h ?? n, n) - 1));
     else return;
     e.preventDefault();
   }
